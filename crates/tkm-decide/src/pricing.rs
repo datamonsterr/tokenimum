@@ -3,6 +3,27 @@ use serde::Deserialize;
 use toml_edit::{DocumentMut, Item, Table, value};
 /// Model discovery endpoint.
 pub const MODELS_URL: &str = "https://openrouter.ai/api/v1/models";
+
+/// Compute USD cost for a Cloudflare Workers AI System One call from documented
+/// per-million-input-token rates (derived from Workers AI neurons at $0.011 / 1,000 neurons).
+/// Output tokens are unbilled for Clef and Clairic models.
+#[must_use]
+pub fn cloudflare_cost_usd(model: &str, input_tokens: u64) -> Option<f64> {
+    let short = model
+        .trim()
+        .strip_prefix("@cf/cloudflare/")
+        .unwrap_or(model.trim());
+    let per_million_usd = match short {
+        "clef-flash" => 0.038,
+        "clef" | "clairic" => 0.240,
+        "clef-omni" => 0.150,
+        "clairic-flash" => 0.100,
+        _ => return None,
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let cost = (input_tokens as f64) * per_million_usd / 1_000_000.0;
+    Some(cost)
+}
 /// One model's prices.
 #[derive(Debug, Clone)]
 pub struct ModelPrice {

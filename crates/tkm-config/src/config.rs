@@ -434,10 +434,47 @@ fn build_registry() -> Vec<Key> {
             "Enable decision requests."
         ),
         key!(
+            "decide.provider",
+            Kind::Enum(&["cloudflare", "openrouter"]),
+            "cloudflare",
+            "Decision API provider."
+        ),
+        key!(
+            "decide.cloudflare.flash_model",
+            Kind::String,
+            "@cf/cloudflare/clef-flash",
+            "Cloudflare fast decision model."
+        ),
+        key!(
+            "decide.cloudflare.model",
+            Kind::String,
+            "@cf/cloudflare/clef",
+            "Cloudflare escalation decision model."
+        ),
+        key!(
+            "decide.cloudflare.clairic_model",
+            Kind::String,
+            "@cf/cloudflare/clairic",
+            "Cloudflare extraction model."
+        ),
+        key!(
+            "decide.cloudflare.escalate_below",
+            Kind::Float(0.0, 1.0),
+            "0.0",
+            "Escalate from flash to full Clef below this confidence."
+        ),
+        key!(
+            "decide.cloudflare.key_file",
+            Kind::String,
+            "~/.config/tokenimum/cloudflare.env",
+            "Path to the Cloudflare credentials file.",
+            restricted
+        ),
+        key!(
             "decide.chain",
             Kind::List,
-            "[\"inception/mercury-decide-20260930\",\"perplexity/pplx-decider-flash-v1.2\",\"typesafe/jev-1.14\"]",
-            "Decision model fallback chain."
+            "[\"perplexity/pplx-decider-flash-v1.2-20261016\",\"typesafe/jev-1.14-20261014\"]",
+            "OpenRouter decision model fallback chain."
         ),
         key!(
             "decide.agreement",

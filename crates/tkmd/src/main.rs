@@ -6,14 +6,17 @@ use std::sync::Arc;
 
 use tkm_config::config::{LoadInputs, is_disabled, load};
 use tkm_config::paths::Paths;
-use tkm_decide::key::{default_key_file, load_key};
+use tkm_decide::config::DecideProvider;
+use tkm_decide::key::{
+    default_cloudflare_key_file, default_key_file, load_cloudflare_credentials, load_key,
+};
 use tkm_integrations::{
     detect::{AdapterState, Mode, SystemClock},
     otherskill,
     runtime::Integrations,
 };
 use tkmd::daemon::{Daemon, DaemonOptions};
-use tkmd::decider::build_decider;
+use tkmd::decider::build_decider_for_provider;
 use tkmd::monitor::Monitor;
 use tkmd::server::{Bind, Server};
 use tkmd::settings::{FileSettings, Settings};
@@ -153,25 +156,57 @@ async fn main() -> ExitCode {
     options.env = env.clone();
     let decide = Settings::load(&paths, None, config_env.clone()).decide;
     if decide.enabled {
-        let path = key_file(
-            &home,
-            config
-                .as_ref()
-                .and_then(|config| config.get_str("decide.api_key_path")),
-        );
-        let key_env = var("OPENROUTER_API_KEY").or_else(|| {
-            (config
-                .as_ref()
-                .and_then(|config| config.get_bool("integrations.otherskill_key_reuse"))
-                == Some(true)
-                && std::fs::symlink_metadata(&path)
-                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound))
-            .then(|| otherskill::read_key(&home))
-            .flatten()
-        });
-        let key = load_key(key_env, &path, None).ok();
         let endpoint = var("TKM_DECIDE_ENDPOINT");
-        options.decider = build_decider(decide, key, endpoint.as_deref(), options.ledger.clone());
+        match decide.backend {
+            DecideProvider::Cloudflare => {
+                let cf_path = config
+                    .as_ref()
+                    .and_then(|c| c.get_str("decide.cloudflare.key_file"))
+                    .map_or_else(
+                        || default_cloudflare_key_file(&home),
+                        |p| key_file(&home, Some(p)),
+                    );
+                let cf_creds = load_cloudflare_credentials(
+                    var("CLOUDFLARE_ACCOUNT_ID"),
+                    var("CLOUDFLARE_API_TOKEN"),
+                    &cf_path,
+                )
+                .ok();
+                options.decider = build_decider_for_provider(
+                    decide,
+                    None,
+                    cf_creds,
+                    endpoint.as_deref(),
+                    options.ledger.clone(),
+                );
+            }
+            DecideProvider::OpenRouter => {
+                let path = key_file(
+                    &home,
+                    config
+                        .as_ref()
+                        .and_then(|config| config.get_str("decide.api_key_path")),
+                );
+                let key_env = var("OPENROUTER_API_KEY").or_else(|| {
+                    (config
+                        .as_ref()
+                        .and_then(|config| config.get_bool("integrations.otherskill_key_reuse"))
+                        == Some(true)
+                        && std::fs::symlink_metadata(&path)
+                            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound))
+                    .then(|| otherskill::read_key(&home))
+                    .flatten()
+                });
+                let key = load_key(key_env, &path, None).ok();
+                options.decider = build_decider_for_provider(
+                    decide,
+                    key,
+                    None,
+                    endpoint.as_deref(),
+                    options.ledger.clone(),
+                );
+            }
+        }
     }
     let daemon = Daemon::new(options);
 

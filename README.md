@@ -32,7 +32,10 @@ See the [implementation status and known gaps](docs/spec-conformance.md).
 4. **Inspect the result.** Use `tkm` to see status, facts, decisions, and the evidence behind
    an action. The terminal monitor shows activity as it happens.
 
-Optional OpenRouter Decisions requests judge small questions using redacted digests. The
+Optional decision requests judge small questions using redacted digests. By default
+(`decide.provider = "cloudflare"`), tokenimum uses Cloudflare Workers AI System One models
+(`@cf/cloudflare/clef-flash` with confidence-gated escalation to `@cf/cloudflare/clef`).
+OpenRouter (`decide.provider = "openrouter"`) remains available as an optional provider. The
 `offline` preset disables these requests and keeps code-based evidence and deterministic
 rules. Offline mode applies to tokenimum; your coding agent still uses its own model service.
 
@@ -58,7 +61,28 @@ interception. See [host verification](docs/verified/e5b-hosts.md) and
 
 - At least one supported coding agent, installed and initialized under your user account.
 - A project checkout. Run repository-specific commands from inside that project.
-- Optional: an OpenRouter API key for model-assisted decisions. Start offline without a key.
+- Optional: Cloudflare Workers AI credentials (`CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`
+  in `~/.config/tokenimum/cloudflare.env`, mode `0600`) or an `OPENROUTER_API_KEY` for
+  model-assisted decisions. Start offline without a key.
+
+#### Setting up Cloudflare Workers AI credentials
+
+1. In the Cloudflare dashboard, open **Workers AI** and copy your **Account ID**.
+2. Create an API token (**My Profile → API Tokens → Create Token**). You can use the
+   **Workers AI** template, or a custom token with the minimum permissions:
+   `Workers AI - Read` and `Workers AI - Edit`.
+3. Save both values in `~/.config/tokenimum/cloudflare.env` with mode `0600`:
+
+   ```bash
+   install -m 600 /dev/null ~/.config/tokenimum/cloudflare.env
+   cat <<'EOF' > ~/.config/tokenimum/cloudflare.env
+   CLOUDFLARE_ACCOUNT_ID=your-account-id
+   CLOUDFLARE_API_TOKEN=your-api-token
+   EOF
+   ```
+
+   Environment variables (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`) override the file.
+   To use OpenRouter instead, set `decide.provider = "openrouter"` in `~/.config/tokenimum/config.toml`.
 
 The daemon uses a user service when available and can fall back to a detached process.
 It does not require root.

@@ -85,8 +85,7 @@ fn defaults_are_pinned_and_match_spec() {
             .map(|m| m.slug.as_str())
             .collect::<Vec<_>>(),
         [
-            "inception/mercury-decide:free",
-            "inception/mercury-decide-20260930",
+            "perplexity/pplx-decider-flash-v1.3:free",
             "perplexity/pplx-decider-flash-v1.2-20261016",
             "typesafe/jev-1.14-20261014"
         ]
@@ -112,12 +111,14 @@ fn aliases_and_undated_slugs_are_rejected_but_free_slots_are_allowed() {
         "~model:free",
     ] {
         let config = DecideConfig {
+            backend: tkm_decide::config::DecideProvider::OpenRouter,
             chain: vec![model(slug, false)],
             ..DecideConfig::default()
         };
         assert!(config.validate().is_err(), "accepted {slug}");
     }
     let config = DecideConfig {
+        backend: tkm_decide::config::DecideProvider::OpenRouter,
         chain: vec![model("model:free", true)],
         ..DecideConfig::default()
     };

@@ -16,6 +16,7 @@ use tkmd::{
 
 fn config() -> DecideConfig {
     DecideConfig {
+        backend: tkm_decide::config::DecideProvider::OpenRouter,
         chain: vec![
             ChainModel {
                 slug: "test/paid-20261029".into(),

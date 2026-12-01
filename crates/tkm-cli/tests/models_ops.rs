@@ -15,7 +15,7 @@ fn models_lists_chain() {
     s.seed_db();
     let out = s.run(&["models"]);
     assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("mercury"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("@cf/cloudflare/clef-flash"));
 }
 #[test]
 fn models_probe_uses_local_server() {
@@ -23,6 +23,11 @@ fn models_probe_uses_local_server() {
     use std::time::{Duration, Instant};
     let s = support_ops::Sandbox::new();
     s.seed_db();
+    assert!(
+        s.run(&["config", "set", "decide.provider", "openrouter", "--global"])
+            .status
+            .success()
+    );
     assert!(
         s.run(&[
             "config",

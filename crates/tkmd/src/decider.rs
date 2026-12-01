@@ -13,8 +13,8 @@ use tkm_decide::calibrate::{
 use tkm_decide::client::{
     DecideRequest, DecisionClient, HttpTransport, NoDecisionReason, Outcome, Transport,
 };
-use tkm_decide::config::DecideConfig;
-use tkm_decide::key::ApiKey;
+use tkm_decide::config::{DecideConfig, DecideProvider};
+use tkm_decide::key::{ApiKey, CloudflareCredentials};
 use tkm_integrations::{Escalator, superorchestrator::SpendSink};
 use tkm_store::CalibrationRecord;
 
@@ -125,21 +125,63 @@ impl<T: Transport + 'static, C: crate::clock::Clock + 'static> Decider for Clien
     }
 }
 
-/// Builds the production decider. `endpoint` overrides the `OpenRouter` URL (tests and the
-/// `TKM_DECIDE_ENDPOINT` hook); a transport that cannot be built degrades to [`NullDecider`].
+/// Builds the production decider for `OpenRouter`. `endpoint` overrides the `OpenRouter` URL
+/// (tests and the `TKM_DECIDE_ENDPOINT` hook); a transport that cannot be built degrades to
+/// [`NullDecider`].
 pub fn build_decider(
     config: DecideConfig,
     key: Option<ApiKey>,
     endpoint: Option<&str>,
     ledger: Arc<StoreLedger>,
 ) -> Arc<dyn Decider> {
-    let transport = match endpoint {
-        Some(url) => HttpTransport::with_endpoint(url),
-        None => HttpTransport::new(),
-    };
-    match transport {
-        Ok(transport) => Arc::new(ClientDecider::new(config, key, transport, ledger)),
-        Err(_) => Arc::new(NullDecider),
+    build_decider_for_provider(config, key, None, endpoint, ledger)
+}
+
+/// Builds the production decider for the configured provider (`Cloudflare` or `OpenRouter`).
+/// Missing credentials degrade to `CodeOnly(NoKey)` via `DecisionClient`; transport setup
+/// failures degrade to [`NullDecider`].
+pub fn build_decider_for_provider(
+    config: DecideConfig,
+    openrouter_key: Option<ApiKey>,
+    cloudflare: Option<CloudflareCredentials>,
+    endpoint: Option<&str>,
+    ledger: Arc<StoreLedger>,
+) -> Arc<dyn Decider> {
+    match config.backend {
+        DecideProvider::Cloudflare => {
+            let (key, transport) = if let Some(creds) = cloudflare {
+                let transport = match endpoint {
+                    Some(url) => HttpTransport::cloudflare_with_endpoint(creds.account_id, url),
+                    None => HttpTransport::cloudflare(creds.account_id),
+                };
+                (Some(creds.token), transport)
+            } else {
+                let transport = match endpoint {
+                    Some(url) => HttpTransport::with_endpoint(url),
+                    None => HttpTransport::new(),
+                };
+                (None, transport)
+            };
+            match transport {
+                Ok(transport) => Arc::new(ClientDecider::new(config, key, transport, ledger)),
+                Err(_) => Arc::new(NullDecider),
+            }
+        }
+        DecideProvider::OpenRouter => {
+            let transport = match endpoint {
+                Some(url) => HttpTransport::with_endpoint(url),
+                None => HttpTransport::new(),
+            };
+            match transport {
+                Ok(transport) => Arc::new(ClientDecider::new(
+                    config,
+                    openrouter_key,
+                    transport,
+                    ledger,
+                )),
+                Err(_) => Arc::new(NullDecider),
+            }
+        }
     }
 }
 

@@ -178,6 +178,7 @@ fn stuck_loop_records_shadow_decisions_through_the_real_hook() {
         env,
         &[
             ("TKM_DECIDE_ENABLED", "true"),
+            ("TKM_DECIDE_PROVIDER", "openrouter"),
             ("OPENROUTER_API_KEY", "sk-or-test"),
             ("TKM_DECIDE_ENDPOINT", &url),
         ],

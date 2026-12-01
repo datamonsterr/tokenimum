@@ -13,7 +13,7 @@ use tkm_core::facts::FactsConfig;
 use tkm_core::inject;
 use tkm_core::loopguard::LoopConfig;
 use tkm_core::prune::{PruneConfig, PruneMode};
-use tkm_decide::config::{ChainModel, DecideConfig};
+use tkm_decide::config::{ChainModel, DecideConfig, DecideProvider};
 
 /// `loop.mode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -308,6 +308,27 @@ impl Settings {
             .get_bool("decide.enabled")
             .unwrap_or(out.decide.enabled)
             && config.get_bool("features.decisions").unwrap_or(true);
+        if let Some(v) = config.get_str("decide.provider") {
+            out.decide.backend = match v {
+                "openrouter" => DecideProvider::OpenRouter,
+                _ => DecideProvider::Cloudflare,
+            };
+        }
+        if let Some(v) = config.get_str("decide.cloudflare.flash_model") {
+            v.clone_into(&mut out.decide.cloudflare.flash_model);
+        }
+        if let Some(v) = config.get_str("decide.cloudflare.model") {
+            v.clone_into(&mut out.decide.cloudflare.model);
+        }
+        if let Some(v) = config.get_str("decide.cloudflare.clairic_model") {
+            v.clone_into(&mut out.decide.cloudflare.clairic_model);
+        }
+        if let Some(v) = config.get_float("decide.cloudflare.escalate_below") {
+            out.decide.cloudflare.escalate_below = v;
+        }
+        if let Some(v) = config.get_str("decide.cloudflare.key_file") {
+            v.clone_into(&mut out.decide.cloudflare.key_file);
+        }
         if let Some(v) = config.get_bool("decide.agreement") {
             out.decide.agreement = v;
         }
