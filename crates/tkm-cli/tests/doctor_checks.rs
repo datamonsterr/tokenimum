@@ -148,7 +148,8 @@ fn doctor_persists_fallback_then_clears_it_after_repair() {
     let store = tkm_store::Store::open(&fixture.paths.db).unwrap();
     assert!(store.host_fold_only(Host::Claude).unwrap());
     let plan = stdout(&fixture.run(&["init", "--dry-run", "--only", "claude"]));
-    assert!(plan.contains("claude: fold-only"), "{plan}");
+    // Missing hooks caused the fallback, so init must plan to install them (no doctor/init loop).
+    assert!(plan.contains("claude: hooks"), "{plan}");
     tkm_hosts::claude::ClaudeAdapter
         .install(&InstallContext {
             agent_home: fixture.home.join(".claude"),
@@ -182,4 +183,89 @@ fn doctor_is_quiet_when_the_unit_is_active() {
     let _daemon = fixture.paths.lock_daemon().unwrap().expect("lock is free");
     let report = stdout(&fixture.run(&["doctor"]));
     assert!(!report.contains("warn service:"), "{report}");
+}
+
+const WRAPPED: [(&str, &str, &str); 3] = [
+    (
+        ".claude/settings.json",
+        include_str!("../../tkm-hosts/tests/fixtures/wrapped_claude_settings.json"),
+        "claude",
+    ),
+    (
+        ".codex/hooks.json",
+        include_str!("../../tkm-hosts/tests/fixtures/wrapped_codex_hooks.json"),
+        "codex",
+    ),
+    (
+        ".gemini/config/hooks.json",
+        include_str!("../../tkm-hosts/tests/fixtures/wrapped_agy_hooks.json"),
+        "agy",
+    ),
+];
+
+fn wrap(fixture: &Fixture) {
+    for (relative, contents, _) in WRAPPED {
+        fs::write(fixture.home.join(relative), contents).unwrap();
+    }
+}
+
+fn hook_files(fixture: &Fixture) -> Vec<String> {
+    WRAPPED
+        .iter()
+        .map(|(relative, _, _)| fs::read_to_string(fixture.home.join(relative)).unwrap())
+        .collect()
+}
+
+#[test]
+fn doctor_is_healthy_with_wrapped_hook_entries() {
+    use tkm_proto::Host;
+    let fixture = Fixture::new();
+    fixture.init();
+    wrap(&fixture);
+    let report = stdout(&fixture.run(&["doctor"]));
+    for (_, _, host) in WRAPPED {
+        assert!(
+            report.contains(&format!("ok {host} hooks: present")),
+            "{report}"
+        );
+    }
+    assert!(!report.contains("fail claude hooks"), "{report}");
+    let store = tkm_store::Store::open(&fixture.paths.db).unwrap();
+    for host in [Host::Claude, Host::Codex, Host::Agy] {
+        assert!(!store.host_fold_only(host).unwrap(), "{host:?}");
+    }
+}
+
+#[test]
+fn init_is_idempotent_with_wrapped_hook_entries() {
+    let fixture = Fixture::new();
+    fixture.init();
+    wrap(&fixture);
+    let before = hook_files(&fixture);
+    for _ in 0..2 {
+        let output = fixture.run(&["init", "--yes", "--only", "claude,codex,agy"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(hook_files(&fixture), before);
+    }
+}
+
+#[test]
+fn stored_fallback_from_missing_hooks_does_not_block_install() {
+    use tkm_proto::Host;
+    let fixture = Fixture::new();
+    fixture.init();
+    fs::write(
+        fixture.home.join(".claude/settings.json"),
+        "{\"hooks\":{}}\n",
+    )
+    .unwrap();
+    fixture.run(&["doctor"]);
+    let store = tkm_store::Store::open(&fixture.paths.db).unwrap();
+    assert!(store.host_fold_only(Host::Claude).unwrap());
+    let output = fixture.run(&["init", "--yes", "--only", "claude"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = fs::read_to_string(fixture.home.join(".claude/settings.json")).unwrap();
+    assert!(text.contains("tkm-hook"), "{text}");
+    fixture.run(&["doctor"]);
+    assert!(!store.host_fold_only(Host::Claude).unwrap());
 }

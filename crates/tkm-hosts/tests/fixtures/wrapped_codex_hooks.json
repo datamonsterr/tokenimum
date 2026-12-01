@@ -1,0 +1,64 @@
+{
+  "description": "fixture",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/agent/.local/libexec/agent-hook tokenimum --host codex --event session_start",
+            "timeout": 5,
+            "additionalContextLimit": 2500
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/agent/.local/libexec/agent-hook tokenimum --host codex --event prompt",
+            "timeout": 5,
+            "additionalContextLimit": 2500
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/agent/.local/libexec/agent-hook tokenimum --host codex --event tool_done",
+            "timeout": 5,
+            "additionalContextLimit": 2500
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/agent/.local/libexec/agent-hook tokenimum --host codex --event turn_end",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/agent/.local/libexec/agent-hook tokenimum --host codex --event session_end",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}
