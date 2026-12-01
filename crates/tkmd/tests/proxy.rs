@@ -18,6 +18,8 @@ use common::*;
 use tkm_core::ledger::{Price, PriceTable};
 use tkm_proto::EventKind;
 use tkm_store::Store;
+use tkm_store::StoreError;
+use tkmd::backing::{Backing, SqliteBacking};
 use tkmd::daemon::DaemonOptions;
 use tkmd::decider::NullDecider;
 use tkmd::proxy::{ProxyConfig, ProxyServer};
@@ -263,7 +265,6 @@ async fn bearer_request_is_refused_and_never_pinged() {
     tokio::time::advance(Duration::from_secs(600)).await;
     for _ in 0..20 {
         tokio::task::yield_now().await;
-        std::thread::sleep(Duration::from_millis(2));
     }
 
     assert_eq!(
@@ -775,4 +776,99 @@ async fn unknown_model_price_is_skipped_and_header_absent_session_end_stops_ping
         .find(|s| s.session_key.starts_with("prefix-"))
         .unwrap();
     assert_eq!(prefix_sess.status, "ended");
+}
+
+/// Backing whose first `fail` opens report `Locked`, then opens the real database.
+struct FlakyBacking {
+    inner: SqliteBacking,
+    fail: usize,
+    opens: std::sync::atomic::AtomicUsize,
+}
+
+impl FlakyBacking {
+    fn new(env: &Env, fail: usize) -> Arc<Self> {
+        Arc::new(Self {
+            inner: SqliteBacking::new(env.paths.db.clone()),
+            fail,
+            opens: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    fn opens(&self) -> usize {
+        self.opens.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl Backing for FlakyBacking {
+    fn open(&self) -> Result<Store, StoreError> {
+        let n = self.opens.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if n < self.fail {
+            Err(StoreError::Locked)
+        } else {
+            self.inner.open()
+        }
+    }
+}
+
+/// Sends one Bearer request through a proxy using `backing`, then shuts everything down.
+async fn bearer_roundtrip(env: &Env, backing: Arc<dyn Backing>) {
+    let (upstream_addr, _upstream) = start_mock_upstream().await;
+    let mut options = DaemonOptions::new(env.paths.clone());
+    options.settings = Arc::new(FixedSettings::new(base_settings(format!(
+        "http://{upstream_addr}"
+    ))));
+    options.decider = Arc::new(NullDecider);
+    options.backing = backing;
+    let daemon = tkmd::daemon::Daemon::new(options);
+    daemon.start_workers();
+    let proxy = ProxyServer::start(
+        daemon.clone(),
+        "127.0.0.1:0".parse().unwrap(),
+        ProxyConfig::default(),
+    )
+    .await
+    .unwrap();
+    let resp = reqwest::Client::new()
+        .post(format!("http://{}/v1/messages", proxy.addr()))
+        .header("authorization", "Bearer oauth-sub-token")
+        .header("x-claude-code-session-id", "sess-flaky")
+        .body(sample_message_body("flaky-marker", None, false))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    proxy.shutdown().await;
+    daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn ledger_write_survives_transient_lock_on_open() {
+    let env = Env::new();
+    let backing = FlakyBacking::new(&env, 3);
+    bearer_roundtrip(&env, backing.clone()).await;
+    let sessions = Store::open(&env.paths.db)
+        .unwrap()
+        .list_keepalive_sessions()
+        .unwrap();
+    assert!(
+        sessions.iter().any(|s| s.session_key == "sess-flaky"),
+        "row lost after transient lock; errors: {:?}",
+        env.error_lines()
+    );
+    assert!(
+        backing.opens() >= 4,
+        "writer must retry through the daemon backing"
+    );
+}
+
+#[tokio::test]
+async fn ledger_write_that_cannot_land_is_logged() {
+    let env = Env::new();
+    let backing = FlakyBacking::new(&env, usize::MAX);
+    bearer_roundtrip(&env, backing).await;
+    let lines = env.error_lines();
+    assert!(
+        lines.iter().any(|l| l.contains("proxy ledger write")),
+        "dropped write must be logged: {lines:?}"
+    );
 }
