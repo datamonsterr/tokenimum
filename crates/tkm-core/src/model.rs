@@ -70,6 +70,14 @@ impl Usage {
             cache_write: self.cache_write.saturating_add(other.cache_write),
         }
     }
+
+    /// Returns the context window tokens represented by this usage (`input + cache_read + cache_write`).
+    #[must_use]
+    pub const fn context_tokens(self) -> u64 {
+        self.input
+            .saturating_add(self.cache_read)
+            .saturating_add(self.cache_write)
+    }
 }
 
 impl std::ops::Add for Usage {
@@ -306,6 +314,9 @@ pub struct HookEvent {
     /// Catalog entries reported by this event, empty when absent.
     #[serde(default)]
     pub tool_catalog: Vec<ToolDef>,
+    /// True when `SessionStart` resumes after context compaction (for example `source = "compact"`).
+    #[serde(default)]
+    pub is_compact: bool,
 }
 
 impl HookEvent {
@@ -325,6 +336,7 @@ impl HookEvent {
             usage: Usage::default(),
             stopped_by: None,
             tool_catalog: Vec::new(),
+            is_compact: false,
         }
     }
 }

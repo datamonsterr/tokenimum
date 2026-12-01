@@ -43,6 +43,15 @@
         "unknown_session_costs": 0,
         "unknown_decision_costs_today": 0
       },
+      "context_budget": {
+        "enabled": false,
+        "threshold_tokens": 100000,
+        "crossings": 0,
+        "state_writes": 0,
+        "compactions": 0,
+        "warnings": 0,
+        "sessions": []
+      },
       "savings": [],
       "last_actions": []
     }

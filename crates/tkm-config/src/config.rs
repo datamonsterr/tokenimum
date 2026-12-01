@@ -426,6 +426,18 @@ fn build_registry() -> Vec<Key> {
             "false",
             "Allow tracked instruction files."
         ),
+        key!(
+            "context_budget.threshold_tokens",
+            Kind::Int,
+            "100000",
+            "Context token threshold before writing a state file and steering compaction."
+        ),
+        key!(
+            "context_budget.hysteresis_tokens",
+            Kind::Int,
+            "20000",
+            "Token drop below threshold required to re-arm context budget crossing."
+        ),
         key!("ledger.enabled", Kind::Bool, "true", "Enable usage ledger."),
         key!(
             "decide.enabled",

@@ -42,6 +42,9 @@ pub struct SessionUpdate {
     pub envelope_min_samples: Option<u32>,
     /// Loop-guard state: `off`, `shadow`, `watching`, `judging`, `redirected` or `escalated`.
     pub loop_state: String,
+    /// Latest measured context size in tokens (`input + cache_read + cache_write`), if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
 }
 
 /// One finished decision request.

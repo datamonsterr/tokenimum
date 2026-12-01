@@ -7,5 +7,6 @@ Repository: github.com/acme/api
   Loop guard: redirect; envelope unknown; 0 redirects, 0 escalations in last 7 days
   Pruning: propose; 0 pending proposals
   Spend: $0.000000 decisions today / $0.500000 daily cap (global)
+  Context budget: off (threshold 100000); 0 crossings, 0 state files, 0 compactions
   Savings: no priced sessions (baseline 0, treatment 0)
   Last actions: none

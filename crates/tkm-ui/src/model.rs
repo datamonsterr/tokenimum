@@ -340,7 +340,18 @@ fn load_sessions(
         None => "unknown",
     };
     let min_samples = u32::try_from(config.loop_cfg.envelope_min_samples).unwrap_or(u32::MAX);
-    let mut query = conn.prepare("SELECT s.host,s.session_id,s.repo_key,s.fold_status,COALESCE((SELECT calls FROM turns WHERE session_id=s.id ORDER BY turn_idx DESC LIMIT 1),0),(SELECT id FROM events WHERE session_id=s.id ORDER BY id DESC LIMIT 1),(SELECT turn_idx FROM turns WHERE session_id=s.id ORDER BY turn_idx DESC LIMIT 1),(SELECT samples FROM envelopes WHERE repo_key=s.repo_key AND host=s.host) FROM sessions s WHERE s.ended_at IS NULL ORDER BY s.id")?;
+    let has_context_tokens = conn
+        .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+        .unwrap_or(0)
+        >= 12;
+    let ctx_col = if has_context_tokens {
+        "s.context_tokens"
+    } else {
+        "NULL"
+    };
+    let mut query = conn.prepare(&format!(
+        "SELECT s.host,s.session_id,s.repo_key,s.fold_status,COALESCE((SELECT calls FROM turns WHERE session_id=s.id ORDER BY turn_idx DESC LIMIT 1),0),(SELECT id FROM events WHERE session_id=s.id ORDER BY id DESC LIMIT 1),(SELECT turn_idx FROM turns WHERE session_id=s.id ORDER BY turn_idx DESC LIMIT 1),(SELECT samples FROM envelopes WHERE repo_key=s.repo_key AND host=s.host),{ctx_col} FROM sessions s WHERE s.ended_at IS NULL ORDER BY s.id"
+    ))?;
     for row in query.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,
@@ -351,9 +362,11 @@ fn load_sessions(
             row.get::<_, Option<i64>>(5)?,
             row.get::<_, Option<i64>>(6)?,
             row.get::<_, Option<String>>(7)?,
+            row.get::<_, Option<i64>>(8)?,
         ))
     })? {
-        let (host, session_id, repo, phase, turn_calls, event_id, turn_id, samples) = row?;
+        let (host, session_id, repo, phase, turn_calls, event_id, turn_id, samples, ctx_tokens) =
+            row?;
         let samples: Vec<u32> = samples
             .map(|json| serde_json::from_str(&json))
             .transpose()?
@@ -371,6 +384,7 @@ fn load_sessions(
                 envelope_samples: Some(u32::try_from(samples.len()).unwrap_or(u32::MAX)),
                 envelope_min_samples: Some(min_samples),
                 loop_state: loop_state.into(),
+                context_tokens: ctx_tokens.and_then(|v| u64::try_from(v).ok()),
             });
             state.session_event_ids.push(event_id);
         }

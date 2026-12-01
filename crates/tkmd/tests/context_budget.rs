@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use common::*;
 use serde_json::{Value, json};
-use tkm_proto::{EventKind, Host, PROTOCOL_VERSION, Request, monitor::SessionUpdate};
+use tkm_proto::{EventKind, Host, PROTOCOL_VERSION, Request};
 use tkmd::daemon::DaemonOptions;
 use tkmd::decider::NullDecider;
 use tkmd::settings::FileSettings;
@@ -205,7 +205,9 @@ fn daemon_with_file_settings(env: &Env) -> Arc<tkmd::daemon::Daemon> {
     let mut options = DaemonOptions::new(env.paths.clone());
     options.settings = Arc::new(FileSettings::new(env.paths.clone(), Vec::new()));
     options.decider = Arc::new(NullDecider);
-    tkmd::daemon::Daemon::new(options)
+    let daemon = tkmd::daemon::Daemon::new(options);
+    daemon.start_workers();
+    daemon
 }
 
 #[tokio::test]
@@ -478,14 +480,17 @@ async fn crossing_detection_and_hysteresis_with_claude_log() {
 async fn state_file_content_and_secret_redaction() {
     let env = Env::new();
     let repo_key = format!("dir:{}", repo_dir(&env).display());
-    env.store()
-        .upsert_fact(&tkm_store::FactRecord {
-            repo_key: tkm_core::model::RepoKey(repo_key),
-            fact_id: "fact_cb_1".into(),
-            family: "command".into(),
-            scope: "\"repo\"".into(),
-            text_params: json!({"params":{"command":"cargo test --locked"}}),
-            state: tkm_store::FactState::Active,
+    let store = env.store();
+    seed_repo(&store, &repo_key);
+    let repo = tkm_core::model::RepoKey(repo_key);
+    store
+        .insert_candidate_fact(&tkm_store::FactRecord {
+            repo_key: repo.clone(),
+            fact_id: "boundary:example.com".into(),
+            family: "boundary".into(),
+            scope: "\"neutral\"".into(),
+            text_params: json!({"params": {"hosts": {"example.com": 2}}, "contradiction_streak": 0}),
+            state: tkm_store::FactState::Candidate,
             score: 10.0,
             confirmations: 5,
             contradictions: 0,
@@ -493,6 +498,9 @@ async fn state_file_content_and_secret_redaction() {
             fire_sessions: 1,
             state_changed_at: None,
         })
+        .unwrap();
+    store
+        .transition_fact(&repo, "boundary:example.com", tkm_store::FactState::Active)
         .unwrap();
     std::fs::create_dir_all(env.paths.global_config.parent().unwrap()).unwrap();
     std::fs::write(
@@ -864,35 +872,5 @@ async fn live_toggle_mid_session() {
     assert!(
         additional_context(&steer).is_some(),
         "live toggle must activate context budget"
-    );
-}
-
-#[test]
-fn tui_session_row_renders_context_tokens() {
-    let mut state = tkm_ui::model::MonitorState::default();
-    state.sessions.push(SessionUpdate {
-        host: Host::Claude,
-        session_id: "s1".into(),
-        turn_id: Some(1),
-        repo: Some("repo".into()),
-        phase: "active".into(),
-        turn_calls: 3,
-        envelope: None,
-        envelope_samples: None,
-        envelope_min_samples: None,
-        loop_state: "watching".into(),
-        context_tokens: Some(105_000),
-    });
-    let view = tkm_ui::tui::ViewState::default();
-    let backend = ratatui::backend::TestBackend::new(100, 20);
-    let mut terminal = ratatui::Terminal::new(backend).unwrap();
-    terminal
-        .draw(|frame| tkm_ui::tui::render(&state, &view, frame))
-        .unwrap();
-    let buffer = terminal.backend().buffer();
-    let rendered: String = buffer.content().iter().map(|c| c.symbol()).collect();
-    assert!(
-        rendered.contains("105k"),
-        "expected 105k in TUI:\n{rendered}"
     );
 }

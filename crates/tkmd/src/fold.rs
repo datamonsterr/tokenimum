@@ -720,7 +720,7 @@ fn run_fold(
     result
 }
 
-fn derived_log_path(
+pub(crate) fn derived_log_path(
     host: Host,
     agent_home: &Path,
     cwd: &Path,
@@ -1183,6 +1183,7 @@ impl Daemon {
                             envelope_samples: None,
                             envelope_min_samples: None,
                             loop_state: report.status.to_owned(),
+                            context_tokens: None,
                         })
                     });
                 }

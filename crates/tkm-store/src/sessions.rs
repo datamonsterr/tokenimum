@@ -58,6 +58,9 @@ pub struct SessionRecord {
     pub shadow: bool,
     /// Integration level.
     pub integration_level: String,
+    /// Latest measured context size in tokens (`input + cache_read + cache_write`), if known.
+    #[serde(default)]
+    pub context_tokens: Option<u64>,
 }
 /// A session turn.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -127,7 +130,7 @@ pub struct LedgerRecord {
     pub overhead_cost: Option<f64>,
 }
 
-const SESSION_COLUMNS: &str = "id, host, agent_home, session_id, repo_key, cwd, started_at, ended_at, fold_status, shadow, integration_level";
+const SESSION_COLUMNS: &str = "id, host, agent_home, session_id, repo_key, cwd, started_at, ended_at, fold_status, shadow, integration_level, context_tokens";
 const EVENT_COLUMNS: &str =
     "id, kind, session_id, inputs, evidence_ids, explanation_template_id, params, created_at";
 
@@ -149,6 +152,9 @@ fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
         fold_status: row.get(8)?,
         shadow: row.get(9)?,
         integration_level: row.get(10)?,
+        context_tokens: row
+            .get::<_, Option<i64>>(11)?
+            .and_then(|v| u64::try_from(v).ok()),
     })
 }
 fn read_turn(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnRecord> {
@@ -201,6 +207,14 @@ fn read_ledger(row: &rusqlite::Row<'_>) -> rusqlite::Result<LedgerRecord> {
     })
 }
 impl Store {
+    fn session_columns(&self) -> &'static str {
+        if self.schema_version < 12 {
+            "id, host, agent_home, session_id, repo_key, cwd, started_at, ended_at, fold_status, shadow, integration_level, NULL AS context_tokens"
+        } else {
+            SESSION_COLUMNS
+        }
+    }
+
     fn event_columns(&self) -> &'static str {
         if self.schema_version < 2 {
             "id, kind, session_id, inputs, evidence_ids, explanation_template_id, params, NULL AS created_at"
@@ -227,10 +241,11 @@ impl Store {
     /// # Errors
     /// Returns an error if querying or decoding fails.
     pub fn get_session(&self, id: i64) -> Result<Option<SessionRecord>, StoreError> {
+        let columns = self.session_columns();
         Ok(self
             .conn
             .query_row(
-                &format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE id=?1"),
+                &format!("SELECT {columns} FROM sessions WHERE id=?1"),
                 [id],
                 read_session,
             )
@@ -241,7 +256,28 @@ impl Store {
     /// # Errors
     /// Returns an error if querying or decoding fails.
     pub fn find_session(&self, key: &SessionKey) -> Result<Option<SessionRecord>, StoreError> {
-        Ok(self.conn.query_row(&format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE host=?1 AND agent_home=?2 AND session_id=?3"), params![key.host.as_str(), key.agent_home, key.session_id], read_session).optional()?)
+        let columns = self.session_columns();
+        Ok(self.conn.query_row(&format!("SELECT {columns} FROM sessions WHERE host=?1 AND agent_home=?2 AND session_id=?3"), params![key.host.as_str(), key.agent_home, key.session_id], read_session).optional()?)
+    }
+
+    /// Updates the latest measured context token count for a session.
+    ///
+    /// # Errors
+    /// Returns an error if the write fails.
+    pub fn set_session_context_tokens(
+        &self,
+        key: &SessionKey,
+        context_tokens: u64,
+    ) -> Result<(), StoreError> {
+        if self.schema_version < 12 {
+            return Ok(());
+        }
+        let tokens = i64::try_from(context_tokens).unwrap_or(i64::MAX);
+        self.conn.execute(
+            "UPDATE sessions SET context_tokens=?1 WHERE host=?2 AND agent_home=?3 AND session_id=?4",
+            params![tokens, key.host.as_str(), key.agent_home, key.session_id],
+        )?;
+        Ok(())
     }
     /// Set a session's end time.
     ///
@@ -298,7 +334,8 @@ impl Store {
         key: &RepoKey,
         limit: i64,
     ) -> Result<Vec<SessionRecord>, StoreError> {
-        let mut stmt = self.conn.prepare(&format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE repo_key=?1 ORDER BY started_at DESC, id DESC LIMIT ?2"))?;
+        let columns = self.session_columns();
+        let mut stmt = self.conn.prepare(&format!("SELECT {columns} FROM sessions WHERE repo_key=?1 ORDER BY started_at DESC, id DESC LIMIT ?2"))?;
         let rows = stmt.query_map(params![key.0, limit], read_session)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
@@ -424,9 +461,16 @@ impl Store {
         if self.schema_version < 4 {
             return Ok(Vec::new());
         }
-        let columns = SESSION_COLUMNS
+        let columns = self
+            .session_columns()
             .split(", ")
-            .map(|column| format!("s.{column}"))
+            .map(|column| {
+                if column.starts_with("NULL ") {
+                    column.to_owned()
+                } else {
+                    format!("s.{column}")
+                }
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let mut stmt = self.conn.prepare(&format!("SELECT {columns} FROM sessions s JOIN ledger l ON l.session_id = s.id WHERE l.priced_cost_usd IS NULL AND l.input_tokens + l.output_tokens + l.cache_read_tokens + l.cache_write_tokens > 0 ORDER BY s.id"))?;

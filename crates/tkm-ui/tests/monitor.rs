@@ -59,6 +59,7 @@ fn apply_updates_each_kind_and_bounds_history() {
         envelope_samples: None,
         envelope_min_samples: None,
         loop_state: "watching".into(),
+        context_tokens: None,
     }));
     state.apply(MonitorMessage::Spend(SpendUpdate {
         today_usd: 0.1,
@@ -132,6 +133,7 @@ fn populated_panes_match_whole_buffer_snapshots() {
         envelope_samples: None,
         envelope_min_samples: None,
         loop_state: "watching".into(),
+        context_tokens: None,
     }));
     state.apply(decision(0));
     state.apply(MonitorMessage::Spend(SpendUpdate {
@@ -276,6 +278,7 @@ fn spec_113_gap_panes_show_turn_call_context_cost_share_and_sparkline() {
         envelope_samples: None,
         envelope_min_samples: None,
         loop_state: "watching".into(),
+        context_tokens: None,
     })
     .unwrap();
     session["type"] = serde_json::json!("session");
@@ -633,6 +636,7 @@ fn folded_session_refreshes_savings_with_fake_loader() {
         envelope_samples: None,
         envelope_min_samples: None,
         loop_state: "off".into(),
+        context_tokens: None,
     });
     state
         .apply_with_loader(folded, || {
@@ -681,6 +685,7 @@ fn session_with_samples(envelope: Option<f64>, samples: Option<u32>) -> MonitorM
         envelope_samples: samples,
         envelope_min_samples: Some(5),
         loop_state: "watching".into(),
+        context_tokens: None,
     })
 }
 

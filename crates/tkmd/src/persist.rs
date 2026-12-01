@@ -148,6 +148,8 @@ pub struct FlushBatch {
     pub envelope: VecDeque<EnvelopeSample>,
     /// Calibration rows.
     pub calibration: VecDeque<CalibrationRecord>,
+    /// Context token updates per session.
+    pub context_updates: VecDeque<(SessionKey, u64)>,
 }
 
 impl FlushBatch {
@@ -162,6 +164,7 @@ impl FlushBatch {
             && self.outcomes.is_empty()
             && self.envelope.is_empty()
             && self.calibration.is_empty()
+            && self.context_updates.is_empty()
     }
 
     /// Puts the unapplied remainder of `rest` back in front of whatever was queued meanwhile.
@@ -185,6 +188,7 @@ impl FlushBatch {
         merge!(decisions);
         merge!(outcomes);
         merge!(envelope);
+        merge!(context_updates);
         merge!(calibration);
         dropped
     }
@@ -270,6 +274,10 @@ pub fn apply(store: &Store, batch: &mut FlushBatch) -> Result<(), StoreError> {
     while let Some(run) = batch.delegated.front() {
         store.record_delegated_run(&run.repo, &run.key, run.at)?;
         batch.delegated.pop_front();
+    }
+    while let Some((key, tokens)) = batch.context_updates.front() {
+        store.set_session_context_tokens(key, *tokens)?;
+        batch.context_updates.pop_front();
     }
     for _ in 0..batch.turns.len() {
         let Some(turn) = batch.turns.front() else {
