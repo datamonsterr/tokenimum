@@ -367,6 +367,41 @@ gates (`tkm features on|off <name> [--repo|--local]`):
 | `features.model_routing` | `false` | no | Model tier routing (wired by #42) |
 | `features.cache_keepalive` | `false` | no | Cache keep-alive pings (wired by #40) |
 
+### Prompt-cache keep-alive (`tkm proxy`)
+
+`tkmd` includes an optional local pass-through proxy on `127.0.0.1` (`proxy.port`, default `7879`)
+for **Anthropic API-key logins only** (`ANTHROPIC_API_KEY` + `ANTHROPIC_BASE_URL`), disabled by
+default. See [ADR 0054](docs/adr/0054-cache-keepalive-terms.md) for terms, policy, and cost
+estimates.
+
+Opt in for Claude Code:
+
+```bash
+tkm proxy enable claude          # sets keepalive.hosts and env.ANTHROPIC_BASE_URL in ~/.claude/settings.json
+tkm features on cache_keepalive   # enables keep-alive pings (tkmd starts the proxy live)
+tkm proxy status                  # inspect per-session keep-alive state, pings, and savings
+```
+
+To revert:
+
+```bash
+tkm proxy disable claude          # removes ANTHROPIC_BASE_URL and keepalive.hosts (also reverted by tkm uninstall)
+```
+
+Risks and refusals:
+- **Daemon dependency:** While `ANTHROPIC_BASE_URL` points at `127.0.0.1:<port>`, Claude Code
+  requires `tkmd` to be running; stopping `tkmd` will cause API requests to fail until `tkmd` is
+  restarted or `tkm proxy disable claude` is run.
+- **Subscription/OAuth logins refused:** Requests carrying `Authorization: Bearer ...` (Claude
+  Pro/Max OAuth) or lacking `x-api-key` are passed through byte-for-byte untouched and never
+  pinged, with the refusal reason shown in `tkm proxy status` and `tkm status`.
+- **Extended thinking skipped:** Requests with `thinking.type` `"enabled"` or `"adaptive"` are
+  skipped because changing thinking parameters invalidates the prompt cache.
+- **Configuration keys:** `proxy.port` (`7879`), `proxy.anthropic.upstream`
+  (`https://api.anthropic.com`), `keepalive.hosts` (`[]`, restricted from repo configs),
+  `keepalive.idle_limit` (`3h`), `keepalive.margin` (`30s`), and
+  `keepalive.max_spend_ratio` (`0.5`).
+
 Session state stays on your machine. If you enable decision models, tokenimum sends redacted
 summaries to OpenRouter. Review [data handling](SPEC.md#84-request-rules) before enabling them.
 superorchestrator and otherskill integrations are optional and activated when detected.

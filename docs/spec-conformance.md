@@ -737,6 +737,7 @@ Nothing pending. The E10.6 replay benchmark harness is merged; only its real-dat
 | S10.4-29 | decide.budget_daily_usd = 0.50 | met | [config.rs](../crates/tkm-config/src/config.rs) |
 | S10.4-30 | decide.budget_session_usd = 0.02 | met | [config.rs](../crates/tkm-config/src/config.rs) |
 | S10.4-31 | `[features]` registry, `tkm features list/on/off`, live daemon gates, and `tkm top` Features pane | met | [features.rs](../crates/tkm-config/src/features.rs), [features.rs CLI](../crates/tkm-cli/src/cmd/features.rs), [features_live.rs](../crates/tkmd/tests/features_live.rs), [ADR 0053](../docs/adr/0053-feature-registry.md) |
+| S10.4-32 | `proxy.port`, `proxy.anthropic.upstream`, `keepalive.hosts`, `keepalive.idle_limit`, `keepalive.margin`, `keepalive.max_spend_ratio`, and `tkm proxy enable/disable/status` | met | [config.rs](../crates/tkm-config/src/config.rs), [proxy.rs](../crates/tkmd/src/proxy.rs), [proxy.rs CLI](../crates/tkm-cli/src/cmd/proxy.rs), [proxy.rs tests](../crates/tkmd/tests/proxy.rs), [ADR 0054](../docs/adr/0054-cache-keepalive-terms.md) |
 
 ## 11. Usability, monitoring and explanations
 
