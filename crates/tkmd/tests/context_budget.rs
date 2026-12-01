@@ -600,7 +600,8 @@ async fn codex_steering_and_post_compaction_reinjection() {
     .unwrap();
 
     let rollout = env.dir.path().join("rollout.jsonl");
-    write_codex_rollout(&rollout, &[(60_000, 40_000, 5_000, "refactor auth")]);
+    // 86,000 tokens crosses the 0.85 * 100,000 = 85,000 prepare threshold for Codex.
+    write_codex_rollout(&rollout, &[(50_000, 31_000, 5_000, "refactor auth")]);
 
     let daemon = daemon_with_file_settings(&env);
     daemon
@@ -649,7 +650,12 @@ async fn codex_steering_and_post_compaction_reinjection() {
     let ctx = parsed["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap();
-    assert!(ctx.contains("/compact"), "{ctx}");
+    assert!(
+        ctx.to_ascii_lowercase().contains("compaction is imminent"),
+        "{ctx}"
+    );
+    assert!(ctx.contains("context-state"), "{ctx}");
+    assert!(!ctx.contains("run /compact"), "{ctx}");
 
     // Now simulate SessionStart(source = "compact") after compaction.
     let compact_start = daemon
