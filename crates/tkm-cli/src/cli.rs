@@ -41,6 +41,8 @@ pub enum Command {
     Skills(SkillsArgs),
     /// Inspect and edit layered configuration.
     Config(ConfigArgs),
+    /// Inspect and toggle tokenimum features.
+    Features(FeaturesArgs),
     /// Show decision models, availability, and calibration.
     Models(ModelsArgs),
     /// Fit decision thresholds using labelled decisions.
@@ -255,6 +257,43 @@ pub struct ConfigLayerArgs {
     /// Edit the repository-local configuration file.
     #[arg(long)]
     pub local: bool,
+}
+
+/// Feature toggle options.
+#[derive(Debug, Args)]
+pub struct FeaturesArgs {
+    /// Feature subcommand.
+    #[command(subcommand)]
+    pub command: FeaturesCommand,
+}
+
+/// Supported feature subcommands.
+#[derive(Debug, Subcommand)]
+pub enum FeaturesCommand {
+    /// List registered features and their effective state.
+    List(FeaturesListArgs),
+    /// Enable a feature in configuration.
+    On(FeaturesToggleArgs),
+    /// Disable a feature in configuration.
+    Off(FeaturesToggleArgs),
+}
+
+/// Options for `tkm features list`.
+#[derive(Debug, Args)]
+pub struct FeaturesListArgs {
+    /// Emit the list as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Options for `tkm features on` and `tkm features off`.
+#[derive(Debug, Args)]
+pub struct FeaturesToggleArgs {
+    /// Feature name (see `tkm features list`).
+    pub name: String,
+    /// Target configuration layer.
+    #[command(flatten)]
+    pub layer: ConfigLayerArgs,
 }
 
 /// Configuration assignment options.

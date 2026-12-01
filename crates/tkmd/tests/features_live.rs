@@ -75,13 +75,14 @@ async fn daemon_honors_session_folding_toggle_written_mid_session() {
     )
     .unwrap();
 
-    let end_req = request(EventKind::SessionEnd, fixture("session_end"));
+    let end_req = request(EventKind::SessionEnd, fixture("SessionEnd"));
     daemon.handle(end_req).await;
-    daemon.wait_for_folds().await;
+    daemon.settle().await;
     daemon.flush_now().await;
 
     let store = env.store();
-    let sessions = store.list_sessions_by_repo(FIXTURE_REPO, 10).unwrap();
+    let repo = tkm_core::model::RepoKey(FIXTURE_REPO.into());
+    let sessions = store.list_sessions_by_repo(&repo, 10).unwrap();
     assert!(!sessions.is_empty());
     assert_ne!(
         sessions[0].fold_status, "folded",

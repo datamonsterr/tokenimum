@@ -571,6 +571,15 @@ fn build_registry() -> Vec<Key> {
             restricted: false,
         });
     }
+    for feature in crate::features::all() {
+        keys.push(Key {
+            name: feature.config_key,
+            kind: Kind::Bool,
+            default: if feature.default { "true" } else { "false" },
+            description: feature.description,
+            restricted: !feature.repo_can_enable,
+        });
+    }
     keys
 }
 fn parse_text(key: &Key, raw: &str) -> Result<Value, ConfigError> {
@@ -676,7 +685,16 @@ fn preset(name: &str) -> &'static [(&'static str, &'static str)] {
     }
 }
 fn restricted(key: &Key, value: &Value) -> bool {
-    key.restricted && (key.name != "prune.mode" || *value == Value::String("apply".to_owned()))
+    if !key.restricted {
+        return false;
+    }
+    if key.name == "prune.mode" {
+        return *value == Value::String("apply".to_owned());
+    }
+    if key.name.starts_with("features.") {
+        return *value == Value::Bool(true);
+    }
+    true
 }
 fn apply(
     config: &mut EffectiveConfig,

@@ -187,7 +187,7 @@ fn populated_panes_match_whole_buffer_snapshots() {
             .unwrap();
         let tabs = format!(
             "{:<120}",
-            " Sessions │ Decisions │ Spend │ Savings │ Facts │ Redirects "
+            " Sessions │ Decisions │ Spend │ Savings │ Facts │ Redirects │ Features "
         );
         let top = format!("┌{title}{}┐", "─".repeat(118 - title.len()));
         let selected = format!("│> {row:<116}│");
@@ -211,10 +211,10 @@ fn help_and_why_match_whole_buffer_snapshots() {
         help: true,
         ..ViewState::default()
     };
-    let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(80, 9)).unwrap();
     let tabs = format!(
         "{:<80}",
-        " Sessions │ Decisions │ Spend │ Savings │ Facts │ Redirects "
+        " Sessions │ Decisions │ Spend │ Savings │ Facts │ Redirects │ Features "
     );
     let bottom = format!("└{}┘", "─".repeat(78));
     let status = format!(
@@ -230,8 +230,9 @@ fn help_and_why_match_whole_buffer_snapshots() {
         [
             tabs.clone(),
             format!("┌Help{}┐", "─".repeat(74)),
-            line("Tab / Shift-Tab or 1-6: pane"),
+            line("Tab / Shift-Tab or 1-7: pane"),
             line("j/k or arrows: select"),
+            line("Space / t: toggle feature"),
             line("Enter: why  Esc: close"),
             line("r: reload  ?: help  q / Ctrl-C: quit"),
             bottom.clone(),
@@ -250,6 +251,7 @@ fn help_and_why_match_whole_buffer_snapshots() {
             tabs,
             format!("┌Why{}┐", "─".repeat(75)),
             line("No stored event"),
+            line(""),
             line(""),
             line(""),
             line(""),
@@ -783,7 +785,6 @@ fn footer_labels_last_message_time_as_utc() {
     assert!(text.contains("last: 14:23:00 UTC"), "{text}");
 }
 
-<<<<<<< HEAD
 const SPARK_BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 fn now_ms() -> i64 {

@@ -481,6 +481,19 @@ impl Daemon {
         result
     }
 
+    /// Returns the latest effective settings for `repo_root`, using the mtime-cached settings source.
+    pub(crate) fn live_settings_for(&self, repo_root: Option<&Path>) -> Arc<Settings> {
+        let loaded = self.settings_source.settings_for(repo_root);
+        let adapter_enabled = self.escalator.superorchestrator_enabled();
+        if loaded.prune.superorchestrator_adapter_enabled == adapter_enabled {
+            loaded
+        } else {
+            let mut cloned = (*loaded).clone();
+            cloned.prune.superorchestrator_adapter_enabled = adapter_enabled;
+            Arc::new(cloned)
+        }
+    }
+
     /// Whether live actions (injection, loop guard) may run for a session with `settings`.
     /// Configured settings stay untouched; doctor health is applied at each event.
     pub(crate) fn live_allowed(&self, settings: &crate::settings::Settings, host: Host) -> bool {
@@ -898,9 +911,15 @@ impl Daemon {
             };
             redirect_text = turn.pending_redirect.take();
             turn.total_calls = turn.total_calls.saturating_add(1);
-            let actions = match turn.guard.as_mut() {
-                Some(turn_guard) => turn_guard.on_tool_done(&call, &settings.loop_cfg, envelope),
-                None => Vec::new(),
+            let actions = if settings.loop_mode == LoopMode::Off {
+                Vec::new()
+            } else {
+                match turn.guard.as_mut() {
+                    Some(turn_guard) => {
+                        turn_guard.on_tool_done(&call, &settings.loop_cfg, envelope)
+                    }
+                    None => Vec::new(),
+                }
             };
             if turn.calls.len() < MAX_TURN_CALLS {
                 turn.calls.push(call);

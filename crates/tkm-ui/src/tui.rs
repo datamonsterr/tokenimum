@@ -33,16 +33,19 @@ pub enum Pane {
     Facts,
     /// Redirects.
     Redirects,
+    /// Features.
+    Features,
 }
 impl Pane {
     /// All panes in tab order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Sessions,
         Self::Decisions,
         Self::Spend,
         Self::Savings,
         Self::Facts,
         Self::Redirects,
+        Self::Features,
     ];
     const fn index(self) -> usize {
         match self {
@@ -52,6 +55,7 @@ impl Pane {
             Self::Savings => 3,
             Self::Facts => 4,
             Self::Redirects => 5,
+            Self::Features => 6,
         }
     }
     const fn name(self) -> &'static str {
@@ -62,8 +66,78 @@ impl Pane {
             Self::Savings => "Savings",
             Self::Facts => "Facts",
             Self::Redirects => "Redirects",
+            Self::Features => "Features",
         }
     }
+}
+/// One feature row displayed in the Features pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeatureEntry {
+    /// Snake-case feature name.
+    pub name: &'static str,
+    /// Configuration key (`features.<name>`).
+    pub config_key: &'static str,
+    /// Current effective state.
+    pub enabled: bool,
+    /// Human-readable description.
+    pub description: &'static str,
+}
+fn default_features() -> Vec<FeatureEntry> {
+    tkm_config::features::all()
+        .iter()
+        .map(|feature| FeatureEntry {
+            name: feature.name,
+            config_key: feature.config_key,
+            enabled: feature.default,
+            description: feature.description,
+        })
+        .collect()
+}
+/// Load effective feature states from `global_config` (falling back to defaults if unreadable).
+#[must_use]
+pub fn load_features(global_config: &std::path::Path) -> Vec<FeatureEntry> {
+    use tkm_config::config::{LoadInputs, load};
+    let loaded = load(&LoadInputs::from_env(
+        global_config.to_path_buf(),
+        None,
+        Vec::new(),
+    ));
+    tkm_config::features::all()
+        .iter()
+        .map(|feature| {
+            let enabled = loaded
+                .as_ref()
+                .ok()
+                .and_then(|cfg| cfg.get_bool(feature.config_key))
+                .unwrap_or(feature.default);
+            FeatureEntry {
+                name: feature.name,
+                config_key: feature.config_key,
+                enabled,
+                description: feature.description,
+            }
+        })
+        .collect()
+}
+/// Toggle the currently selected feature in `global_config` and update `view.features`.
+///
+/// # Errors
+/// Returns an error if the global configuration file cannot be read, updated, or saved.
+pub fn toggle_selected_feature(
+    global_config: &std::path::Path,
+    view: &mut ViewState,
+) -> Result<(), Error> {
+    use tkm_config::config::{ConfigFile, Layer};
+    let index = view.selection[Pane::Features.index()];
+    let Some(entry) = view.features.get_mut(index) else {
+        return Ok(());
+    };
+    let next = !entry.enabled;
+    let mut file = ConfigFile::load(global_config.to_path_buf(), Layer::Global)?;
+    file.set(entry.config_key, if next { "true" } else { "false" })?;
+    file.save()?;
+    entry.enabled = next;
+    Ok(())
 }
 /// State local to a terminal view.
 #[derive(Debug, Clone)]
@@ -71,7 +145,7 @@ pub struct ViewState {
     /// Active pane.
     pub pane: Pane,
     /// Selection per pane.
-    pub selection: [usize; 6],
+    pub selection: [usize; 7],
     /// Whether help is open.
     pub help: bool,
     /// Explanation text, if open.
@@ -82,17 +156,20 @@ pub struct ViewState {
     pub resyncing: bool,
     /// Last message time in Unix seconds, set by the event loop.
     pub last_message: Option<u64>,
+    /// Feature states displayed in the Features pane.
+    pub features: Vec<FeatureEntry>,
 }
 impl Default for ViewState {
     fn default() -> Self {
         Self {
             pane: Pane::Sessions,
-            selection: [0; 6],
+            selection: [0; 7],
             help: false,
             overlay: None,
             mode: Mode::ReadOnly,
             resyncing: false,
             last_message: None,
+            features: default_features(),
         }
     }
 }
@@ -107,8 +184,10 @@ pub enum Action {
     Reload,
     /// Explain the selected row.
     Explain,
+    /// Toggle the selected feature in global config.
+    ToggleFeature,
 }
-fn len(state: &MonitorState, pane: Pane) -> usize {
+fn len(state: &MonitorState, view: &ViewState, pane: Pane) -> usize {
     match pane {
         Pane::Sessions => state.sessions.len(),
         Pane::Decisions => state.decisions.len(),
@@ -121,6 +200,7 @@ fn len(state: &MonitorState, pane: Pane) -> usize {
             .len(),
         Pane::Facts => state.facts.len(),
         Pane::Redirects => state.redirects.len(),
+        Pane::Features => view.features.len(),
     }
 }
 /// Interpret a key without I/O.
@@ -148,12 +228,12 @@ pub fn handle_key(view: &mut ViewState, key: KeyEvent, state: &MonitorState) -> 
         return Action::None;
     }
     match key.code {
-        KeyCode::BackTab => view.pane = Pane::ALL[(view.pane.index() + 5) % 6],
+        KeyCode::BackTab => view.pane = Pane::ALL[(view.pane.index() + 6) % 7],
         KeyCode::Tab if key.modifiers.contains(KeyModifiers::SHIFT) => {
-            view.pane = Pane::ALL[(view.pane.index() + 5) % 6];
+            view.pane = Pane::ALL[(view.pane.index() + 6) % 7];
         }
-        KeyCode::Tab => view.pane = Pane::ALL[(view.pane.index() + 1) % 6],
-        KeyCode::Char(c @ '1'..='6') => {
+        KeyCode::Tab => view.pane = Pane::ALL[(view.pane.index() + 1) % 7],
+        KeyCode::Char(c @ '1'..='7') => {
             if let Some(index) = c.to_digit(10).and_then(|v| usize::try_from(v).ok()) {
                 view.pane = Pane::ALL[index - 1];
             }
@@ -161,12 +241,13 @@ pub fn handle_key(view: &mut ViewState, key: KeyEvent, state: &MonitorState) -> 
         KeyCode::Char('j') | KeyCode::Down => {
             let index = view.pane.index();
             view.selection[index] =
-                (view.selection[index] + 1).min(len(state, view.pane).saturating_sub(1));
+                (view.selection[index] + 1).min(len(state, view, view.pane).saturating_sub(1));
         }
         KeyCode::Char('k') | KeyCode::Up => {
             let index = view.pane.index();
             view.selection[index] = view.selection[index].saturating_sub(1);
         }
+        KeyCode::Char(' ' | 't') if view.pane == Pane::Features => return Action::ToggleFeature,
         KeyCode::Char('r') => return Action::Reload,
         KeyCode::Enter => return Action::Explain,
         _ => {}
@@ -185,9 +266,10 @@ fn empty_message(state: &MonitorState, pane: Pane) -> String {
         Pane::Savings => "No priced sessions yet. Savings compare session cost per repository once sessions end with a known price.".into(),
         Pane::Facts => "No facts yet; facts are learned from decisions over several sessions.".into(),
         Pane::Redirects => "No redirects yet. Redirects appear when the loop guard steers an agent (loop.mode is shadow or on).".into(),
+        Pane::Features => "No features registered.".into(),
     }
 }
-fn rows(state: &MonitorState, pane: Pane) -> Vec<String> {
+fn rows(state: &MonitorState, view: &ViewState, pane: Pane) -> Vec<String> {
     match pane {
         Pane::Sessions => state
             .sessions
@@ -251,6 +333,14 @@ fn rows(state: &MonitorState, pane: Pane) -> Vec<String> {
                     r.text,
                     r.triggering_calls.join(", ")
                 )
+            })
+            .collect(),
+        Pane::Features => view
+            .features
+            .iter()
+            .map(|f| {
+                let status = if f.enabled { "[on]" } else { "[off]" };
+                format!("{:<18} {status:<5}  {}", f.name, f.description)
             })
             .collect(),
     }
@@ -364,7 +454,7 @@ pub fn render(state: &MonitorState, view: &ViewState, frame: &mut Frame<'_>) {
     );
     if view.pane == Pane::Spend {
         render_spend(state, areas[1], frame);
-    } else if len(state, view.pane) == 0 && rows(state, view.pane).is_empty() {
+    } else if len(state, view, view.pane) == 0 && rows(state, view, view.pane).is_empty() {
         frame.render_widget(
             Paragraph::new(empty_message(state, view.pane))
                 .block(Block::bordered().title(view.pane.name()))
@@ -372,13 +462,13 @@ pub fn render(state: &MonitorState, view: &ViewState, frame: &mut Frame<'_>) {
             areas[1],
         );
     } else {
-        let list = List::new(rows(state, view.pane))
+        let list = List::new(rows(state, view, view.pane))
             .block(Block::bordered().title(view.pane.name()))
             .highlight_symbol("> ");
         let mut selection = ListState::default();
-        if len(state, view.pane) > 0 {
+        if len(state, view, view.pane) > 0 {
             selection.select(Some(
-                view.selection[view.pane.index()].min(len(state, view.pane) - 1),
+                view.selection[view.pane.index()].min(len(state, view, view.pane) - 1),
             ));
         }
         frame.render_stateful_widget(list, areas[1], &mut selection);
@@ -405,7 +495,7 @@ pub fn render(state: &MonitorState, view: &ViewState, frame: &mut Frame<'_>) {
     );
     let text = if view.help {
         Some(
-            "Tab / Shift-Tab or 1-6: pane\nj/k or arrows: select\nEnter: why  Esc: close\nr: reload  ?: help  q / Ctrl-C: quit",
+            "Tab / Shift-Tab or 1-7: pane\nj/k or arrows: select\nSpace / t: toggle feature\nEnter: why  Esc: close\nr: reload  ?: help  q / Ctrl-C: quit",
         )
     } else {
         view.overlay.as_deref()
@@ -537,6 +627,9 @@ fn apply_queued<E>(
 /// Global settings the snapshot needs; an unreadable configuration leaves them unknown.
 /// Why decisions cannot run: switched off, or no OpenRouter key where the daemon looks for one.
 fn decisions_unavailable(config: &tkm_config::config::EffectiveConfig) -> Option<String> {
+    if config.get_bool("features.decisions") == Some(false) {
+        return Some("features.decisions is false".into());
+    }
     if config.get_bool("decide.enabled") == Some(false) {
         return Some("decide.enabled is false".into());
     }
@@ -601,6 +694,11 @@ fn snapshot_config(paths: &Paths) -> model::SnapshotConfig {
         decisions_unavailable: decisions_unavailable(&config),
     }
 }
+/// Return the reason decisions are unavailable for `paths`, if any.
+#[must_use]
+pub fn decisions_unavailable_for(paths: &Paths) -> Option<String> {
+    snapshot_config(paths).decisions_unavailable
+}
 /// Run the terminal monitor against one initial snapshot and the live stream.
 ///
 /// # Errors
@@ -630,6 +728,7 @@ pub fn run(paths: &Paths) -> Result<(), Error> {
     )?;
     let mut view = ViewState {
         mode: feed.mode,
+        features: load_features(&paths.global_config),
         ..ViewState::default()
     };
     let mut watermark = 0;
@@ -674,13 +773,19 @@ pub fn run(paths: &Paths) -> Result<(), Error> {
             {
                 match handle_key(&mut view, key, &state) {
                     Action::Quit => break,
-                    Action::Reload => state = snapshot(&conn)?,
+                    Action::Reload => {
+                        state = snapshot(&conn)?;
+                        view.features = load_features(&paths.global_config);
+                    }
                     Action::Explain => {
                         view.overlay = Some(DatabaseWhy(&conn).explain(
                             &state,
                             view.pane,
                             view.selection[view.pane.index()],
                         )?);
+                    }
+                    Action::ToggleFeature => {
+                        toggle_selected_feature(&paths.global_config, &mut view)?;
                     }
                     Action::None => {}
                 }

@@ -16,7 +16,7 @@ fn test_inputs(dir: &std::path::Path, repo: Option<PathBuf>) -> LoadInputs {
 
 #[test]
 fn registry_has_expected_existing_and_new_features() {
-    let all = features::all();
+    assert!(!features::all().is_empty());
     for name in [
         "fact_injection",
         "facts",
@@ -74,7 +74,9 @@ fn registered_features_roundtrip_via_config_file_and_load() {
 
     let mut file = ConfigFile::load(global, Layer::Global).unwrap();
     assert_eq!(
-        file.get("features.fact_injection").as_deref(),
+        file.get("features.fact_injection")
+            .as_deref()
+            .map(str::trim),
         Some("false")
     );
     file.unset("features.fact_injection").unwrap();

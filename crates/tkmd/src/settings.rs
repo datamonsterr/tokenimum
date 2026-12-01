@@ -2,8 +2,10 @@
 //!
 //! Settings are resolved when a session starts (not on `tool_done`) and stored with the session.
 
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use tkm_config::config::{EffectiveConfig, Layer, LoadInputs, load};
 use tkm_config::paths::Paths;
@@ -58,6 +60,7 @@ impl Default for HostSettings {
 
 /// Settings read by the daemon.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Settings {
     /// Host-specific settings, keyed by host wire name.
     pub hosts: std::collections::HashMap<String, HostSettings>,
@@ -73,6 +76,8 @@ pub struct Settings {
     pub inject: inject::Config,
     /// Whether repository facts are collected and injected.
     pub facts_enabled: bool,
+    /// Whether session logs are folded into evidence.
+    pub session_folding_enabled: bool,
     /// Whether session usage is recorded in the ledger.
     pub ledger_enabled: bool,
     /// Fact lifecycle settings.
@@ -113,6 +118,7 @@ impl Default for Settings {
                 memory: true,
             },
             facts_enabled: true,
+            session_folding_enabled: true,
             ledger_enabled: true,
             facts,
             prune: PruneConfig::default(),
@@ -153,9 +159,13 @@ impl Settings {
         for host in [
             "claude", "codex", "agy", "cursor", "kimi", "deepseek", "opencode", "pi",
         ] {
+            let feature_enabled = config
+                .get_bool(&format!("features.host_{host}"))
+                .unwrap_or(true);
             let enabled = config
                 .get_bool(&format!("hosts.{host}.enabled"))
-                .unwrap_or(true);
+                .unwrap_or(true)
+                && feature_enabled;
             let level = match config.get_str(&format!("hosts.{host}.level")) {
                 Some("hooks") => HostLevel::Hooks,
                 Some("shim") => HostLevel::Shim,
@@ -173,10 +183,14 @@ impl Settings {
             .get_str("integrations.superorchestrator")
             .and_then(|s| s.parse().ok())
             .unwrap_or_default();
-        out.loop_mode = match config.get_str("loop.mode") {
-            Some("off") => LoopMode::Off,
-            Some("shadow") => LoopMode::Shadow,
-            _ => LoopMode::Redirect,
+        out.loop_mode = if config.get_bool("features.loop_guard") == Some(false) {
+            LoopMode::Off
+        } else {
+            match config.get_str("loop.mode") {
+                Some("off") => LoopMode::Off,
+                Some("shadow") => LoopMode::Shadow,
+                _ => LoopMode::Redirect,
+            }
         };
         let mut lc = LoopConfig::preset(config.get_str("loop.level").unwrap_or("default"));
         macro_rules! over_int {
@@ -219,9 +233,8 @@ impl Settings {
             .filter(|c| !c.trim().is_empty())
             .map(str::to_owned);
 
-        if let Some(v) = config.get_bool("inject.enabled") {
-            out.inject_enabled = v;
-        }
+        out.inject_enabled = config.get_bool("inject.enabled").unwrap_or(true)
+            && config.get_bool("features.fact_injection").unwrap_or(true);
         if let Some(v) = unsigned(config, "inject.max_tokens") {
             out.inject.max_tokens = v;
         }
@@ -229,8 +242,11 @@ impl Settings {
             out.inject.memory = v;
         }
 
-        out.facts_enabled = config.get_bool("facts.enabled").unwrap_or(true);
-        out.ledger_enabled = config.get_bool("ledger.enabled").unwrap_or(true);
+        out.facts_enabled = config.get_bool("facts.enabled").unwrap_or(true)
+            && config.get_bool("features.facts").unwrap_or(true);
+        out.session_folding_enabled = config.get_bool("features.session_folding").unwrap_or(true);
+        out.ledger_enabled = config.get_bool("ledger.enabled").unwrap_or(true)
+            && config.get_bool("features.ledger").unwrap_or(true);
         let facts = &mut out.facts;
         if let Some(v) = unsigned(config, "facts.promote_confirmations") {
             facts.promote_confirmations = v;
@@ -271,11 +287,15 @@ impl Settings {
         if let Some(protect) = config.get_list("prune.protect") {
             out.prune.protect = protect.to_vec();
         }
-        out.prune.mode = match config.get_str("prune.mode") {
-            Some("off") => PruneMode::Off,
-            Some("report") => PruneMode::Report,
-            Some("apply") => PruneMode::Apply,
-            _ => PruneMode::Propose,
+        out.prune.mode = if config.get_bool("features.prune") == Some(false) {
+            PruneMode::Off
+        } else {
+            match config.get_str("prune.mode") {
+                Some("off") => PruneMode::Off,
+                Some("report") => PruneMode::Report,
+                Some("apply") => PruneMode::Apply,
+                _ => PruneMode::Propose,
+            }
         };
 
         if let Some(v) = unsigned(config, "calibration.shadow_days") {
@@ -284,9 +304,10 @@ impl Settings {
         if let Some(v) = unsigned(config, "calibration.shadow_turns") {
             out.shadow_turns = v;
         }
-        if let Some(v) = config.get_bool("decide.enabled") {
-            out.decide.enabled = v;
-        }
+        out.decide.enabled = config
+            .get_bool("decide.enabled")
+            .unwrap_or(out.decide.enabled)
+            && config.get_bool("features.decisions").unwrap_or(true);
         if let Some(v) = config.get_bool("decide.agreement") {
             out.decide.agreement = v;
         }
@@ -379,22 +400,100 @@ pub trait SettingsSource: Send + Sync {
     fn settings_for(&self, repo_root: Option<&Path>) -> Arc<Settings>;
 }
 
-/// Reads the layered configuration files and the process environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    exists: bool,
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+impl FileStamp {
+    fn read(path: &Path) -> Self {
+        match std::fs::metadata(path) {
+            Ok(meta) => Self {
+                exists: true,
+                modified: meta.modified().ok(),
+                len: meta.len(),
+            },
+            Err(_) => Self {
+                exists: false,
+                modified: None,
+                len: 0,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ConfigStamp {
+    global: FileStamp,
+    repo: Option<FileStamp>,
+    repo_local: Option<FileStamp>,
+    pricing: FileStamp,
+}
+
+impl ConfigStamp {
+    fn read(global_path: &Path, repo_root: Option<&Path>, pricing_path: &Path) -> Self {
+        Self {
+            global: FileStamp::read(global_path),
+            repo: repo_root.map(|root| FileStamp::read(&root.join(".tokenimum.toml"))),
+            repo_local: repo_root.map(|root| FileStamp::read(&root.join(".tokenimum.local.toml"))),
+            pricing: FileStamp::read(pricing_path),
+        }
+    }
+}
+
+type SettingsCache = HashMap<Option<PathBuf>, (ConfigStamp, Arc<Settings>)>;
+
+/// Reads the layered configuration files and the process environment, caching per-repo effective
+/// settings by config file metadata so live edits take effect without restarting the daemon.
 pub struct FileSettings {
     paths: Paths,
     env: Vec<(String, String)>,
+    global_path: PathBuf,
+    cache: Mutex<SettingsCache>,
 }
 
 impl FileSettings {
     /// Settings source over `paths` and a captured environment.
     pub fn new(paths: Paths, env: Vec<(String, String)>) -> Self {
-        Self { paths, env }
+        let global_path = env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "TKM_CONFIG")
+            .map_or_else(|| paths.global_config.clone(), |(_, v)| PathBuf::from(v));
+        Self {
+            paths,
+            env,
+            global_path,
+            cache: Mutex::new(HashMap::new()),
+        }
     }
 }
 
 impl SettingsSource for FileSettings {
     fn settings_for(&self, repo_root: Option<&Path>) -> Arc<Settings> {
-        Arc::new(Settings::load(&self.paths, repo_root, self.env.clone()))
+        let pricing_path = self.paths.config_dir.join("pricing.toml");
+        let stamp = ConfigStamp::read(&self.global_path, repo_root, &pricing_path);
+        let key = repo_root.map(Path::to_path_buf);
+        {
+            let cache = self
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((cached_stamp, settings)) = cache.get(&key)
+                && *cached_stamp == stamp
+            {
+                return Arc::clone(settings);
+            }
+        }
+        let loaded = Arc::new(Settings::load(&self.paths, repo_root, self.env.clone()));
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.insert(key, (stamp, Arc::clone(&loaded)));
+        loaded
     }
 }
 
