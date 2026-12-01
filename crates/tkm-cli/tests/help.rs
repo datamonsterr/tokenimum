@@ -41,6 +41,10 @@ help_tests! {
     config_explain_help: ["config", "explain"];
     config_edit_help: ["config", "edit"];
     config_diff_help: ["config", "diff"];
+    features_help: ["features"];
+    features_list_help: ["features", "list"];
+    features_on_help: ["features", "on"];
+    features_off_help: ["features", "off"];
     models_help: ["models"];
     models_probe_help: ["models", "probe"];
     calibrate_help: ["calibrate"];

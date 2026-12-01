@@ -28,3 +28,5 @@ pub mod repo;
 
 /// Configuration layers, validation, presets and editing.
 pub mod config;
+/// Central feature toggle registry.
+pub mod features;

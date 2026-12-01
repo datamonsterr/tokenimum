@@ -682,13 +682,15 @@ fn fold_inner(
                 &events,
             )?;
         }
-        fold_prune(store, &session, Timestamp(job.ended_ms), &result.prune)?;
-        store.refresh_prune_readiness(
-            &session.repo_key,
-            session.host,
-            &job.settings.prune,
-            Timestamp(job.ended_ms),
-        )?;
+        if job.settings.prune.mode != tkm_core::prune::PruneMode::Off {
+            fold_prune(store, &session, Timestamp(job.ended_ms), &result.prune)?;
+            store.refresh_prune_readiness(
+                &session.repo_key,
+                session.host,
+                &job.settings.prune,
+                Timestamp(job.ended_ms),
+            )?;
+        }
     }
     store.set_session_fold_status(record.id, "folded")?;
     Ok(FoldReport {
@@ -911,7 +913,7 @@ impl Daemon {
 
     /// Removes a live session from memory and folds it in the background.
     pub(crate) fn fold_live_session(self: &Arc<Self>, tag: &Tag, ended: bool) {
-        let job = {
+        let (mut job, root) = {
             let mut guard = lock(&self.state);
             let mut outbox = lock(&self.outbox);
             self.finish_turn(&mut guard, tag, StopReason::Interrupted, &mut outbox);
@@ -953,7 +955,8 @@ impl Daemon {
                 session.host.as_str(),
                 session.session_id
             ));
-            FoldJob {
+            let root = session.root.clone();
+            let job = FoldJob {
                 key: session.key.clone(),
                 host: session.host,
                 repo: session.repo.clone(),
@@ -964,8 +967,10 @@ impl Daemon {
                 injected: session.injected.clone(),
                 overhead,
                 ended_ms,
-            }
+            };
+            (job, root)
         };
+        job.settings = self.live_settings_for(root.as_deref());
         self.spawn_fold(job);
     }
 
@@ -976,6 +981,9 @@ impl Daemon {
         seed: &SessionSeed,
         _now: u64,
     ) {
+        if !resolved.settings.session_folding_enabled {
+            return;
+        }
         for record in &resolved.stale {
             if !resolved.settings.host(record.key.host).enabled {
                 continue;
@@ -1100,7 +1108,7 @@ impl Daemon {
     }
 
     pub(crate) fn spawn_fold(self: &Arc<Self>, job: FoldJob) {
-        if !job.settings.host(job.host).enabled {
+        if !job.settings.host(job.host).enabled || !job.settings.session_folding_enabled {
             return;
         }
         self.folds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

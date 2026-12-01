@@ -736,6 +736,7 @@ Nothing pending. The E10.6 replay benchmark harness is merged; only its real-dat
 | S10.4-28 | hosts.pi.enabled and hosts.pi.level | met | [settings.rs](../crates/tkmd/src/settings.rs), [init.rs](../crates/tkm-cli/src/cmd/init.rs) |
 | S10.4-29 | decide.budget_daily_usd = 0.50 | met | [config.rs](../crates/tkm-config/src/config.rs) |
 | S10.4-30 | decide.budget_session_usd = 0.02 | met | [config.rs](../crates/tkm-config/src/config.rs) |
+| S10.4-31 | `[features]` registry, `tkm features list/on/off`, live daemon gates, and `tkm top` Features pane | met | [features.rs](../crates/tkm-config/src/features.rs), [features.rs CLI](../crates/tkm-cli/src/cmd/features.rs), [features_live.rs](../crates/tkmd/tests/features_live.rs), [ADR 0053](../docs/adr/0053-feature-registry.md) |
 
 ## 11. Usability, monitoring and explanations
 

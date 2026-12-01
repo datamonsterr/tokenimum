@@ -121,7 +121,7 @@ fn repo_target(ctx: &Ctx<'_>, local: bool) -> Result<(PathBuf, Layer), CliError>
         (ctx.repo.root.join(".tokenimum.toml"), Layer::Repo)
     })
 }
-fn target(ctx: &Ctx<'_>, args: &ConfigLayerArgs) -> Result<(PathBuf, Layer), CliError> {
+pub(crate) fn target(ctx: &Ctx<'_>, args: &ConfigLayerArgs) -> Result<(PathBuf, Layer), CliError> {
     if args.repo {
         repo_target(ctx, false)
     } else if args.local {

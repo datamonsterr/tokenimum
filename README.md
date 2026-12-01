@@ -315,6 +315,23 @@ XDG directory overrides are supported. Configuration layers run from defaults an
 user, project, local-project, environment, and invocation flags. Some settings are restricted
 at project scope. `tkm config show --effective` shows the resolved values and their sources.
 
+Use `tkm features list` (or the `Features` pane in `tkm top`) to inspect and toggle `[features]`
+gates (`tkm features on|off <name> [--repo|--local]`):
+
+| Key | Default | Repo can enable | Purpose |
+| --- | --- | --- | --- |
+| `features.fact_injection` | `true` | yes | Inject learned facts and context into prompts |
+| `features.facts` | `true` | yes | Learn and update repository facts |
+| `features.loop_guard` | `true` | yes | Detect failure loops and inject redirects |
+| `features.prune` | `true` | yes | Collect tool evidence and propose pruning |
+| `features.decisions` | `true` | no | Send redacted digests to OpenRouter models |
+| `features.session_folding` | `true` | yes | Fold completed and idle session logs |
+| `features.ledger` | `true` | yes | Record token usage and priced costs |
+| `features.host_<name>` | `true` | yes | Enable each host (`claude`, `codex`, `agy`, `cursor`, `kimi`, `deepseek`, `opencode`, `pi`) |
+| `features.context_budget` | `false` | yes | Per-session context budgets (wired by #41) |
+| `features.model_routing` | `false` | no | Model tier routing (wired by #42) |
+| `features.cache_keepalive` | `false` | no | Cache keep-alive pings (wired by #40) |
+
 Session state stays on your machine. If you enable decision models, tokenimum sends redacted
 summaries to OpenRouter. Review [data handling](SPEC.md#84-request-rules) before enabling them.
 superorchestrator and otherskill integrations are optional and activated when detected.

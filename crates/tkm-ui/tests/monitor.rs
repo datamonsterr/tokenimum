@@ -187,7 +187,7 @@ fn populated_panes_match_whole_buffer_snapshots() {
             .unwrap();
         let tabs = format!(
             "{:<120}",
-            " Sessions │ Decisions │ Spend │ Savings │ Facts │ Redirects "
+            " Sessions │ Decisions │ Spend │ Savings │ Facts │ Redirects │ Features "
         );
         let top = format!("┌{title}{}┐", "─".repeat(118 - title.len()));
         let selected = format!("│> {row:<116}│");
@@ -211,10 +211,10 @@ fn help_and_why_match_whole_buffer_snapshots() {
         help: true,
         ..ViewState::default()
     };
-    let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(80, 9)).unwrap();
     let tabs = format!(
         "{:<80}",
-        " Sessions │ Decisions │ Spend │ Savings │ Facts │ Redirects "
+        " Sessions │ Decisions │ Spend │ Savings │ Facts │ Redirects │ Features "
     );
     let bottom = format!("└{}┘", "─".repeat(78));
     let status = format!(
@@ -230,8 +230,9 @@ fn help_and_why_match_whole_buffer_snapshots() {
         [
             tabs.clone(),
             format!("┌Help{}┐", "─".repeat(74)),
-            line("Tab / Shift-Tab or 1-6: pane"),
+            line("Tab / Shift-Tab or 1-7: pane"),
             line("j/k or arrows: select"),
+            line("Space / t: toggle feature"),
             line("Enter: why  Esc: close"),
             line("r: reload  ?: help  q / Ctrl-C: quit"),
             bottom.clone(),
@@ -250,6 +251,7 @@ fn help_and_why_match_whole_buffer_snapshots() {
             tabs,
             format!("┌Why{}┐", "─".repeat(75)),
             line("No stored event"),
+            line(""),
             line(""),
             line(""),
             line(""),
@@ -944,4 +946,50 @@ fn snapshot_config_reports_why_decisions_are_unavailable() {
         state.decisions_unavailable.as_deref(),
         Some("no OpenRouter key")
     );
+}
+
+#[test]
+fn decisions_unavailable_reports_features_decisions_false() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = tkm_config::paths::Paths::from_dirs(
+        dir.path(),
+        Some(&dir.path().join("data")),
+        Some(dir.path()),
+        Some(&dir.path().join("run")),
+    );
+    std::fs::create_dir_all(paths.global_config.parent().unwrap()).unwrap();
+    std::fs::write(&paths.global_config, "[features]\ndecisions = false\n").unwrap();
+    let reason = tui::decisions_unavailable_for(&paths);
+    assert_eq!(reason.as_deref(), Some("features.decisions is false"));
+}
+
+#[test]
+fn features_pane_renders_and_toggles_with_space() {
+    let dir = tempfile::tempdir().unwrap();
+    let global_config = dir.path().join("config.toml");
+
+    let state = MonitorState::default();
+    let mut view = ViewState::default();
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+    assert_eq!(
+        tui::handle_key(&mut view, key(KeyCode::Char('7')), &state),
+        Action::None
+    );
+    assert_eq!(view.pane, Pane::Features);
+
+    let text = rendered(&state, &view);
+    assert!(text.contains("fact_injection"), "{text}");
+    assert!(text.contains("[on]"), "{text}");
+
+    assert_eq!(
+        tui::handle_key(&mut view, key(KeyCode::Char(' ')), &state),
+        Action::ToggleFeature
+    );
+    tui::toggle_selected_feature(&global_config, &mut view).unwrap();
+
+    let updated = rendered(&state, &view);
+    assert!(updated.contains("[off]"), "{updated}");
+    let content = std::fs::read_to_string(&global_config).unwrap();
+    assert!(content.contains("= false"), "{content}");
 }

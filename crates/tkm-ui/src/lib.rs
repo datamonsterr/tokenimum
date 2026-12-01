@@ -24,6 +24,9 @@ pub enum Error {
     /// Stored JSON could not be decoded.
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    /// Configuration could not be read or updated.
+    #[error(transparent)]
+    Config(#[from] tkm_config::config::ConfigError),
 }
 
 /// Local web dashboard.

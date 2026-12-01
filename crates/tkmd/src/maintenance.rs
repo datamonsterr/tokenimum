@@ -59,7 +59,7 @@ impl Daemon {
     /// promotes the slot on the very same decision client used by hooks.
     pub async fn reprobe_models(self: &Arc<Self>) {
         let _maintenance = self.maintenance_lock.lock().await;
-        if !self.default_settings.decide.enabled || self.decider.free_models().is_empty() {
+        if !self.live_settings_for(None).decide.enabled || self.decider.free_models().is_empty() {
             return;
         }
         let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);

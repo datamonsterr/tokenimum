@@ -96,6 +96,11 @@ impl Daemon {
         let tag: Tag = (event.host, event.session_id.clone());
         let prompt = event.prompt.clone().unwrap_or_default();
         let now = self.clock.now_ms();
+        let session_root = lock(&self.state)
+            .sessions
+            .get(&tag)
+            .and_then(|s| s.root.clone());
+        let live_settings = self.live_settings_for(session_root.as_deref());
 
         let context = {
             let mut guard = lock(&self.state);
@@ -116,6 +121,7 @@ impl Daemon {
             let Some(session) = sessions.get_mut(&tag) else {
                 return Ok(crate::daemon::noop_reply(request.host));
             };
+            session.settings = live_settings;
             session.last_activity_ms = now;
             *turn_seq += 1;
             self.begin_turn(session, *turn_seq, prompt.clone());
