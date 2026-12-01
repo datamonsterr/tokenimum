@@ -339,13 +339,14 @@ pub fn parse_cloudflare_response(
     Ok(response)
 }
 
-/// Minimum confidence across all answers in a decision batch, in `[0.0, 1.0]`.
-/// For `noul`, confidence is `|2 * p - 1|`.
+/// Confidence of the action-driving answer(s) in `[0.0, 1.0]`.
+/// When a `LoopGuard` batch contains `"stuck"` alongside diagnostic questions (`"progress"`,
+/// `"redirect"`), only `"stuck"` drives the action; otherwise the minimum across all answers
+/// in the batch is returned. For `noul`, confidence is `|2 * p - 1|`.
 #[must_use]
 pub fn decision_confidence(answers: &BTreeMap<String, Answer>) -> Option<f64> {
-    let mut min_conf: Option<f64> = None;
-    for answer in answers.values() {
-        let conf = match answer {
+    let answer_conf = |answer: &Answer| -> Option<f64> {
+        match answer {
             Answer::Noul { noul } if noul.is_finite() => {
                 Some((2.0 * (noul - 0.5).abs()).clamp(0.0, 1.0))
             }
@@ -363,8 +364,15 @@ pub fn decision_confidence(answers: &BTreeMap<String, Answer>) -> Option<f64> {
             }),
             Answer::Score { confidence, .. } => *confidence,
             _ => None,
-        };
-        if let Some(c) = conf.filter(|v| v.is_finite()) {
+        }
+        .filter(|v| v.is_finite())
+    };
+    if let Some(stuck) = answers.get("stuck") {
+        return answer_conf(stuck);
+    }
+    let mut min_conf: Option<f64> = None;
+    for answer in answers.values() {
+        if let Some(c) = answer_conf(answer) {
             min_conf = Some(min_conf.map_or(c, |m| m.min(c)));
         }
     }

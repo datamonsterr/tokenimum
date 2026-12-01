@@ -123,7 +123,7 @@ fn default_provider_is_cloudflare_and_config_validates() {
     assert_eq!(cfg.cloudflare.flash_model, "@cf/cloudflare/clef-flash");
     assert_eq!(cfg.cloudflare.model, "@cf/cloudflare/clef");
     assert_eq!(cfg.cloudflare.clairic_model, "@cf/cloudflare/clairic");
-    assert!((cfg.cloudflare.escalate_below - 0.70).abs() < f64::EPSILON);
+    assert!(cfg.cloudflare.escalate_below.abs() < f64::EPSILON);
     assert!(cfg.validate().is_ok());
 
     let bad = DecideConfig {
@@ -234,8 +234,15 @@ async fn cloudflare_escalates_to_clef_when_confidence_below_gate() {
     );
 
     let ledger = Arc::new(InMemoryLedger::default());
+    let cfg = DecideConfig {
+        cloudflare: CloudflareConfig {
+            escalate_below: 0.70,
+            ..CloudflareConfig::default()
+        },
+        ..DecideConfig::default()
+    };
     let client = DecisionClient::new(
-        DecideConfig::default(),
+        cfg,
         Some(cf_key()),
         FakeCfTransport(fake.clone()),
         Arc::new(ManualClock::default()),
@@ -282,8 +289,15 @@ async fn cloudflare_escalates_choice_below_gate_and_rejects_blog_error_5006() {
     );
 
     let ledger = Arc::new(InMemoryLedger::default());
+    let cfg = DecideConfig {
+        cloudflare: CloudflareConfig {
+            escalate_below: 0.70,
+            ..CloudflareConfig::default()
+        },
+        ..DecideConfig::default()
+    };
     let client = DecisionClient::new(
-        DecideConfig::default(),
+        cfg,
         Some(cf_key()),
         FakeCfTransport(fake.clone()),
         Arc::new(ManualClock::default()),

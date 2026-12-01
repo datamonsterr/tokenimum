@@ -42,7 +42,7 @@ impl Default for CloudflareConfig {
             flash_model: "@cf/cloudflare/clef-flash".into(),
             model: "@cf/cloudflare/clef".into(),
             clairic_model: "@cf/cloudflare/clairic".into(),
-            escalate_below: 0.70,
+            escalate_below: 0.0,
             key_file: "~/.config/tokenimum/cloudflare.env".into(),
         }
     }

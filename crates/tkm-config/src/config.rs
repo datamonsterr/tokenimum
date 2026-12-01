@@ -460,7 +460,7 @@ fn build_registry() -> Vec<Key> {
         key!(
             "decide.cloudflare.escalate_below",
             Kind::Float(0.0, 1.0),
-            "0.70",
+            "0.0",
             "Escalate from flash to full Clef below this confidence."
         ),
         key!(

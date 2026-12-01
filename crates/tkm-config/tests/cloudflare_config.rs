@@ -32,7 +32,7 @@ fn cloudflare_is_default_provider_and_offline_preset_disables_decisions() {
         Some("~/.config/tokenimum/cloudflare.env")
     );
     let gate = cfg.get_float("decide.cloudflare.escalate_below").unwrap();
-    assert!((gate - 0.70).abs() < 1e-9);
+    assert!(gate.abs() < 1e-9);
 
     let chain = cfg.get_list("decide.chain").unwrap();
     assert!(!chain.iter().any(|m| m.contains("mercury-decide")));
