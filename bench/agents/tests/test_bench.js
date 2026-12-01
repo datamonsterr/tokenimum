@@ -209,34 +209,40 @@ test('redact, findSecret, authSecrets', () => {
 });
 
 // ── freeze check ─────────────────────────────────────────────────────────────
-test('checkFrozen validates FROZEN commit against git repo', () => {
+test('checkFrozen validates content-based FROZEN manifest without git and reports changed files', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tkm-freeze-test-'));
   try {
-    const git = (...a) => execFileSync('git', ['-C', tmp, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-    git('init', '-q', '-b', 'main');
+    const { writeFrozen } = require(path.join(B, 'check-frozen.js'));
     fs.mkdirSync(path.join(tmp, 'bench', 'agents', 'tasks', 't1'), { recursive: true });
-    for (const f of ['lib.js', 'prepare.js', 'run.js', 'tasks.sha256', 'tasks/t1/task.json']) {
+    for (const f of ['lib.js', 'policy.js', 'prepare.js', 'run.js', 'tasks.sha256', 'tasks/t1/task.json']) {
       fs.writeFileSync(path.join(tmp, 'bench', 'agents', f), 'v1\n');
     }
-    git('add', '-A');
-    git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base');
-    const sha = git('rev-parse', 'HEAD');
 
     // Missing FROZEN
     assert.equal(checkFrozen(tmp).ok, false);
 
-    // Valid FROZEN
-    fs.writeFileSync(path.join(tmp, 'bench', 'agents', 'FROZEN'), sha + '\n');
-    assert.equal(checkFrozen(tmp).ok, true);
+    // Write content-based FROZEN (no git repo at all!)
+    const written = writeFrozen(tmp, '2026-12-02');
+    assert.match(written.sha256, /^[0-9a-f]{64}$/);
+    assert.equal(written.frozen_at, '2026-12-02');
+    const okRes = checkFrozen(tmp);
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.sha256, written.sha256);
 
-    // Modified frozen file
+    // Modified frozen file -> reports exact changed file
     fs.writeFileSync(path.join(tmp, 'bench', 'agents', 'lib.js'), 'v2\n');
-    assert.equal(checkFrozen(tmp).ok, false);
+    const modRes = checkFrozen(tmp);
+    assert.equal(modRes.ok, false);
+    assert.ok(modRes.changed.includes('bench/agents/lib.js'));
+    assert.match(modRes.reason, /bench\/agents\/lib\.js/);
 
-    // Untracked file under tasks/
-    git('checkout', '--', 'bench/agents/lib.js');
+    // Added untracked file under tasks/ -> reports exact added file
+    fs.writeFileSync(path.join(tmp, 'bench', 'agents', 'lib.js'), 'v1\n');
     fs.writeFileSync(path.join(tmp, 'bench', 'agents', 'tasks', 't1', 'extra.txt'), 'leak\n');
-    assert.equal(checkFrozen(tmp).ok, false);
+    const addRes = checkFrozen(tmp);
+    assert.equal(addRes.ok, false);
+    assert.ok(addRes.added.includes('bench/agents/tasks/t1/extra.txt'));
+    assert.match(addRes.reason, /bench\/agents\/tasks\/t1\/extra\.txt/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -300,7 +306,7 @@ test('stop-rule evaluates stale, budget, maxIterations, and revert', () => {
 });
 
 // ── cost/quota estimator ─────────────────────────────────────────────────────
-test('estimateRun calculates runs, tokens per account, and cost', () => {
+test('estimateRun calculates runs, tokens per account, and cost with custom prices', () => {
   const tasks = [
     { id: 'short-1', session_kind: 'short', timeout_min: 15 },
     { id: 'long-5m', session_kind: 'long_5m', timeout_min: 20 },
@@ -312,6 +318,7 @@ test('estimateRun calculates runs, tokens per account, and cost', () => {
     runs: 3,
     accounts: [{ name: 'acct-a' }, { name: 'acct-b' }],
     model: 'gpt-6.2',
+    prices: { input: 4.0, cached_input: 0.4, output: 16.0 },
   });
   assert.equal(est.total_runs, 5 * 3 * 3); // 45 runs
   assert.equal(est.runs_per_account['acct-a'], 23);
@@ -319,5 +326,10 @@ test('estimateRun calculates runs, tokens per account, and cost', () => {
   assert.ok(est.total_tokens > 0);
   assert.ok(est.tokens_per_account['acct-a'] > 0);
   assert.ok(est.tokens_per_account['acct-b'] > 0);
+  assert.deepEqual(est.prices, { input: 4.0, cached_input: 0.4, output: 16.0 });
+  assert.equal(est.prices_assumed, false);
   assert.ok(est.estimated_cost_usd > 0);
+
+  const defaultEst = L.estimateRun({ tasks, arms: ['off'], runs: 1, accounts: [{ name: 'a' }, { name: 'b' }] });
+  assert.equal(defaultEst.prices_assumed, true);
 });
