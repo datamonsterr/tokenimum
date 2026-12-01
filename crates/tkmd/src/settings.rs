@@ -104,6 +104,20 @@ pub struct Settings {
     pub session_folding_enabled: bool,
     /// Whether session usage is recorded in the ledger.
     pub ledger_enabled: bool,
+    /// Whether cache keep-alive (`features.cache_keepalive`) is enabled.
+    pub cache_keepalive_enabled: bool,
+    /// Local HTTP pass-through proxy port on `127.0.0.1`.
+    pub proxy_port: u16,
+    /// Upstream Anthropic API base URL.
+    pub anthropic_upstream: String,
+    /// Harnesses opted in to cache keep-alive (`keepalive.hosts`).
+    pub keepalive_hosts: Vec<String>,
+    /// Maximum idle duration before keep-alive stops (`keepalive.idle_limit`).
+    pub keepalive_idle_limit: std::time::Duration,
+    /// Lead time before cache TTL expiry to send a keep-alive ping (`keepalive.margin`).
+    pub keepalive_margin: std::time::Duration,
+    /// Maximum cumulative ping spend per idle period as a fraction of one avoided rewrite.
+    pub keepalive_max_spend_ratio: f64,
     /// Fact lifecycle settings.
     pub facts: FactsConfig,
     /// Pruning evidence settings.
@@ -146,6 +160,13 @@ impl Default for Settings {
             facts_enabled: true,
             session_folding_enabled: true,
             ledger_enabled: true,
+            cache_keepalive_enabled: false,
+            proxy_port: 7879,
+            anthropic_upstream: "https://api.anthropic.com".to_owned(),
+            keepalive_hosts: Vec::new(),
+            keepalive_idle_limit: std::time::Duration::from_hours(3),
+            keepalive_margin: std::time::Duration::from_secs(30),
+            keepalive_max_spend_ratio: 0.5,
             facts,
             prune: PruneConfig::default(),
             otherskill_mode: tkm_integrations::detect::Mode::Auto,
@@ -173,6 +194,41 @@ fn int(config: &EffectiveConfig, key: &str) -> Option<i64> {
 
 fn unsigned<T: TryFrom<i64>>(config: &EffectiveConfig, key: &str) -> Option<T> {
     int(config, key).and_then(|v| T::try_from(v).ok())
+}
+
+fn parse_duration(raw: &str) -> Option<std::time::Duration> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(v) = trimmed
+        .strip_suffix("ms")
+        .and_then(|s| s.trim().parse::<u64>().ok())
+    {
+        return Some(std::time::Duration::from_millis(v));
+    }
+    if let Some(v) = trimmed
+        .strip_suffix('s')
+        .and_then(|s| s.trim().parse::<u64>().ok())
+    {
+        return Some(std::time::Duration::from_secs(v));
+    }
+    if let Some(v) = trimmed
+        .strip_suffix('m')
+        .and_then(|s| s.trim().parse::<u64>().ok())
+    {
+        return Some(std::time::Duration::from_secs(v.saturating_mul(60)));
+    }
+    if let Some(v) = trimmed
+        .strip_suffix('h')
+        .and_then(|s| s.trim().parse::<u64>().ok())
+    {
+        return Some(std::time::Duration::from_secs(v.saturating_mul(3600)));
+    }
+    trimmed
+        .parse::<u64>()
+        .ok()
+        .map(std::time::Duration::from_secs)
 }
 
 impl Settings {
@@ -274,6 +330,32 @@ impl Settings {
         out.session_folding_enabled = config.get_bool("features.session_folding").unwrap_or(true);
         out.ledger_enabled = config.get_bool("ledger.enabled").unwrap_or(true)
             && config.get_bool("features.ledger").unwrap_or(true);
+        out.cache_keepalive_enabled = config.get_bool("features.cache_keepalive").unwrap_or(false);
+        if let Some(port) = unsigned::<u16>(config, "proxy.port") {
+            out.proxy_port = port;
+        }
+        if let Some(upstream) = config.get_str("proxy.anthropic.upstream")
+            && !upstream.trim().is_empty()
+        {
+            upstream
+                .trim_end_matches('/')
+                .clone_into(&mut out.anthropic_upstream);
+        }
+        if let Some(hosts) = config.get_list("keepalive.hosts") {
+            out.keepalive_hosts = hosts.to_vec();
+        }
+        if let Some(limit) = config
+            .get_str("keepalive.idle_limit")
+            .and_then(parse_duration)
+        {
+            out.keepalive_idle_limit = limit;
+        }
+        if let Some(margin) = config.get_str("keepalive.margin").and_then(parse_duration) {
+            out.keepalive_margin = margin;
+        }
+        if let Some(ratio) = config.get_float("keepalive.max_spend_ratio") {
+            out.keepalive_max_spend_ratio = ratio;
+        }
         let facts = &mut out.facts;
         if let Some(v) = unsigned(config, "facts.promote_confirmations") {
             facts.promote_confirmations = v;
@@ -421,6 +503,16 @@ impl Settings {
     #[must_use]
     pub fn host(&self, host: tkm_proto::Host) -> HostSettings {
         self.hosts.get(host.as_str()).copied().unwrap_or_default()
+    }
+
+    /// Returns whether the local pass-through proxy should be active.
+    #[must_use]
+    pub fn proxy_active(&self) -> bool {
+        self.cache_keepalive_enabled
+            && self.keepalive_hosts.iter().any(|name| {
+                name.parse::<tkm_proto::Host>()
+                    .is_ok_and(|host| self.host(host).enabled)
+            })
     }
 
     /// Loads the layered configuration for a repository root and maps it. A configuration that

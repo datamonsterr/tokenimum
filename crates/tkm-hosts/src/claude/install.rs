@@ -34,5 +34,22 @@ pub(super) fn uninstall(context: &InstallContext) -> Result<InstallReport, Adapt
     writer::uninstall_hooks(&root, &path, "claude", context.dry_run)
 }
 
+pub(super) fn enable_proxy(
+    agent_home: &std::path::Path,
+    base_url: &str,
+    dry_run: bool,
+) -> Result<InstallReport, AdapterError> {
+    let path = agent_home.join("settings.json");
+    writer::set_json_env_var(agent_home, &path, "ANTHROPIC_BASE_URL", base_url, dry_run)
+}
+
+pub(super) fn disable_proxy(
+    agent_home: &std::path::Path,
+    dry_run: bool,
+) -> Result<InstallReport, AdapterError> {
+    let path = agent_home.join("settings.json");
+    writer::remove_json_env_var(agent_home, &path, "ANTHROPIC_BASE_URL", dry_run)
+}
+
 /// Verified project-local pruning settings path.
 pub(crate) const DENY_PATH: &str = ".claude/settings.local.json";

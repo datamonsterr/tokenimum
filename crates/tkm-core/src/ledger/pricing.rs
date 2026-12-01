@@ -82,6 +82,50 @@ impl PriceTable {
             / 1_000_000.0;
         valid_cost(cost).then_some(cost)
     }
+    /// Avoided cache-rewrite saving in US dollars for keeping `cache_read_tokens` warm.
+    ///
+    /// Equals `(cache_write_cost - cache_read_cost)` for those tokens, where `ttl_1h` uses
+    /// Anthropic's 2.0x base-input write multiplier and 5m uses the model's `cache_write`
+    /// rate (default 1.25x base input). Returns `None` if the model or rates are unknown.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn cache_rewrite_saving(
+        &self,
+        model: &str,
+        cache_read_tokens: u64,
+        ttl_1h: bool,
+    ) -> Option<f64> {
+        let p = self.lookup(model)?;
+        if !p.valid() {
+            return None;
+        }
+        if cache_read_tokens == 0 {
+            return Some(0.0);
+        }
+        let ratios = cache_ratios(model);
+        let read = p.cache_read.or_else(|| ratios.map(|r| p.input * r.0))?;
+        let write = if ttl_1h {
+            p.input * 2.0
+        } else {
+            p.cache_write.or_else(|| ratios.map(|r| p.input * r.1))?
+        };
+        let saving = (cache_read_tokens as f64 * (write - read)).max(0.0) / 1_000_000.0;
+        valid_cost(saving).then_some(saving)
+    }
+    /// Returns whether `model` has valid input, output, and cache read/write rates.
+    #[must_use]
+    pub fn has_cache_price(&self, model: &str) -> bool {
+        let Some(p) = self.lookup(model) else {
+            return false;
+        };
+        if !p.valid() {
+            return false;
+        }
+        let ratios = cache_ratios(model);
+        let has_read = p.cache_read.is_some() || ratios.is_some();
+        let has_write = p.cache_write.is_some() || ratios.is_some();
+        has_read && has_write
+    }
     /// Resolve a harness model ID to a price: the exact key, then a unique key with the same
     /// final path segment, then a unique price among keys with the same canonical name (see
     /// [`canonical_model`]). Variant keys such as `:batch` never match a harness ID.

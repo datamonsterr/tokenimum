@@ -826,6 +826,87 @@ pub fn install_member(
     })
 }
 
+/// Sets `env.<key>` inside a JSON settings file while preserving foreign keys byte-for-byte.
+///
+/// # Errors
+/// Returns an adapter error for unsafe paths, non-object roots or `env` values, malformed JSON,
+/// or filesystem failures. Dry runs perform no writes.
+pub fn set_json_env_var(
+    root: &Path,
+    path: &Path,
+    key: &str,
+    value: &str,
+    dry_run: bool,
+) -> Result<InstallReport, AdapterError> {
+    install_text_file(root, path, dry_run, &|original: Option<&str>| {
+        let text = original.unwrap_or("{}");
+        let root_node = span::parse(text)?;
+        if !root_node.object {
+            return Err(invalid("settings must be an object"));
+        }
+        if let Some(env_node) = root_node.member("env") {
+            let mut env_val = node_value(text, env_node)?;
+            let obj = env_val
+                .as_object_mut()
+                .ok_or_else(|| invalid("settings.env must be an object"))?;
+            if obj.get(key).and_then(Value::as_str) == Some(value) {
+                return Ok(text.to_owned());
+            }
+            obj.insert(key.to_owned(), Value::String(value.to_owned()));
+            Ok(span::replace_value(text, env_node, &env_val))
+        } else {
+            let mut map = serde_json::Map::new();
+            map.insert(key.to_owned(), Value::String(value.to_owned()));
+            Ok(span::append_member(
+                text,
+                &root_node,
+                "env",
+                &Value::Object(map),
+            ))
+        }
+    })
+}
+
+/// Removes `env.<key>` from a JSON settings file, restoring the backup when unchanged.
+///
+/// # Errors
+/// Returns an adapter error for unsafe paths, malformed JSON, or filesystem failures.
+pub fn remove_json_env_var(
+    root: &Path,
+    path: &Path,
+    key: &str,
+    dry_run: bool,
+) -> Result<InstallReport, AdapterError> {
+    uninstall_with_backup(
+        root,
+        path,
+        dry_run,
+        &|original: &str, _backup: Option<&str>| {
+            let root_node = span::parse(original)?;
+            if !root_node.object {
+                return Err(invalid("settings must be an object"));
+            }
+            let Some(env_node) = root_node.member("env") else {
+                return Ok(original.to_owned());
+            };
+            let mut env_val = node_value(original, env_node)?;
+            let Some(obj) = env_val.as_object_mut() else {
+                return Ok(original.to_owned());
+            };
+            if obj.remove(key).is_none() {
+                return Ok(original.to_owned());
+            }
+            if obj.is_empty() {
+                Ok(span::remove_member(original, &root_node, "env"))
+            } else {
+                Ok(span::replace_value(original, env_node, &env_val))
+            }
+        },
+        &json_same,
+        &json_empty,
+    )
+}
+
 fn uninstall_member_text(original: &str, key: &str) -> Result<String, AdapterError> {
     let mut text = original.to_owned();
     loop {

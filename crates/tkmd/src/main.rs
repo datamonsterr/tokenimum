@@ -279,9 +279,48 @@ async fn main() -> ExitCode {
     {
         daemon.log_error(&format!("web marker: {error}"));
     }
+    let (proxy_stop_tx, mut proxy_stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let proxy_daemon = daemon.clone();
+    let proxy_supervisor = tokio::spawn(async move {
+        let mut running: Option<(u16, tkmd::proxy::ProxyServer)> = None;
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+        loop {
+            let settings = proxy_daemon.global_settings();
+            let want = settings.proxy_active().then_some(settings.proxy_port);
+            if running.as_ref().map(|(p, _)| *p) != want {
+                if let Some((_, server)) = running.take() {
+                    server.shutdown().await;
+                }
+                if let Some(port) = want {
+                    let bind = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+                    match tkmd::proxy::ProxyServer::start(
+                        proxy_daemon.clone(),
+                        bind,
+                        tkmd::proxy::ProxyConfig::default(),
+                    )
+                    .await
+                    {
+                        Ok(server) => running = Some((port, server)),
+                        Err(error) => proxy_daemon.log_error(&format!("proxy startup: {error}")),
+                    }
+                }
+            }
+            tokio::select! {
+                _ = &mut proxy_stop_rx => {
+                    if let Some((_, server)) = running.take() {
+                        server.shutdown().await;
+                    }
+                    break;
+                }
+                _ = tick.tick() => {}
+            }
+        }
+    });
     if let Err(error) = server.run(shutdown_signal()).await {
         daemon.log_error(&format!("server: {error}"));
     }
+    let _ = proxy_stop_tx.send(());
+    let _ = proxy_supervisor.await;
     #[cfg(feature = "web")]
     if let Some(web) = web {
         web.shutdown().await;

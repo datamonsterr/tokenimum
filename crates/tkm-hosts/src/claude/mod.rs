@@ -99,3 +99,26 @@ fn native_event(request: &Request) -> Result<&str, AdapterError> {
 pub fn parse_timestamp(text: &str) -> Option<tkm_core::model::Timestamp> {
     time::parse(text)
 }
+
+/// Set `env.ANTHROPIC_BASE_URL` in Claude Code's `settings.json` using the backup-aware writer.
+///
+/// # Errors
+/// Returns an [`AdapterError`] if the target path is unsafe or settings JSON is invalid.
+pub fn enable_proxy(
+    agent_home: &std::path::Path,
+    base_url: &str,
+    dry_run: bool,
+) -> Result<InstallReport, AdapterError> {
+    install::enable_proxy(agent_home, base_url, dry_run)
+}
+
+/// Remove `env.ANTHROPIC_BASE_URL` from Claude Code's `settings.json` using the backup-aware writer.
+///
+/// # Errors
+/// Returns an [`AdapterError`] if the target path is unsafe or settings JSON is invalid.
+pub fn disable_proxy(
+    agent_home: &std::path::Path,
+    dry_run: bool,
+) -> Result<InstallReport, AdapterError> {
+    install::disable_proxy(agent_home, dry_run)
+}

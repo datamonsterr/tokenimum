@@ -120,7 +120,7 @@ CREATE TABLE installs (
 
 /// Migrations in schema version order.
 pub(crate) const MIGRATIONS: &[&str] = &[
-    V001, V002, V003, V004, V005, V006, V007, V008, V009, V010, V011, V012,
+    V001, V002, V003, V004, V005, V006, V007, V008, V009, V010, V011, V012, V013,
 ];
 
 /// Distinct judged turns and the first decision timestamp survive daemon restarts.
@@ -266,7 +266,7 @@ mod report_schema_tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, 13);
         let legacy = store
             .get_fact(&tkm_core::model::RepoKey("legacy".into()), "f")
             .unwrap()
@@ -365,4 +365,43 @@ DELETE FROM skill_evidence_sessions WHERE session_id NOT IN (SELECT session_id F
 /// Per-session latest context token count for context budget tracking (#41).
 pub(crate) const V012: &str = r"
 ALTER TABLE sessions ADD COLUMN context_tokens INTEGER;
+";
+
+/// Cache keep-alive session state and ping ledger (#40).
+pub(crate) const V013: &str = r"
+CREATE TABLE IF NOT EXISTS keepalive_sessions (
+    session_key TEXT PRIMARY KEY,
+    host TEXT NOT NULL,
+    login_kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    reason TEXT,
+    ttl_seconds INTEGER,
+    pings INTEGER NOT NULL DEFAULT 0,
+    last_seen_at INTEGER NOT NULL,
+    last_ping_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS keepalive_pings (
+    id INTEGER PRIMARY KEY,
+    session_key TEXT NOT NULL,
+    host TEXT NOT NULL,
+    model TEXT NOT NULL,
+    ttl_seconds INTEGER NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    cache_read_tokens INTEGER NOT NULL,
+    cache_write_tokens INTEGER NOT NULL,
+    cost_usd REAL,
+    avoided_rewrite_usd REAL,
+    pinged_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS keepalive_pings_time ON keepalive_pings(pinged_at);
+CREATE TABLE IF NOT EXISTS keepalive_savings (
+    id INTEGER PRIMARY KEY,
+    session_key TEXT NOT NULL,
+    host TEXT NOT NULL,
+    model TEXT NOT NULL,
+    avoided_rewrite_usd REAL NOT NULL,
+    realized_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS keepalive_savings_time ON keepalive_savings(realized_at);
 ";

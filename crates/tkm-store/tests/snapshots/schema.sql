@@ -117,6 +117,45 @@ CREATE TABLE installs (
     PRIMARY KEY(host, agent_home)
 );
 
+-- table keepalive_pings
+CREATE TABLE keepalive_pings (
+    id INTEGER PRIMARY KEY,
+    session_key TEXT NOT NULL,
+    host TEXT NOT NULL,
+    model TEXT NOT NULL,
+    ttl_seconds INTEGER NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    cache_read_tokens INTEGER NOT NULL,
+    cache_write_tokens INTEGER NOT NULL,
+    cost_usd REAL,
+    avoided_rewrite_usd REAL,
+    pinged_at INTEGER NOT NULL
+);
+
+-- table keepalive_savings
+CREATE TABLE keepalive_savings (
+    id INTEGER PRIMARY KEY,
+    session_key TEXT NOT NULL,
+    host TEXT NOT NULL,
+    model TEXT NOT NULL,
+    avoided_rewrite_usd REAL NOT NULL,
+    realized_at INTEGER NOT NULL
+);
+
+-- table keepalive_sessions
+CREATE TABLE keepalive_sessions (
+    session_key TEXT PRIMARY KEY,
+    host TEXT NOT NULL,
+    login_kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    reason TEXT,
+    ttl_seconds INTEGER,
+    pings INTEGER NOT NULL DEFAULT 0,
+    last_seen_at INTEGER NOT NULL,
+    last_ping_at INTEGER
+);
+
 -- table ledger
 CREATE TABLE ledger (
     session_id INTEGER PRIMARY KEY REFERENCES sessions(id), -- local session identifier
@@ -150,7 +189,7 @@ CREATE TABLE sessions (
     ended_at INTEGER, -- end time, Unix milliseconds
     fold_status TEXT NOT NULL, -- fold processing state
     shadow INTEGER NOT NULL, -- whether actions were shadowed
-    integration_level TEXT NOT NULL, -- integration level
+    integration_level TEXT NOT NULL, context_tokens INTEGER, -- integration level
     UNIQUE(host, agent_home, session_id)
 );
 

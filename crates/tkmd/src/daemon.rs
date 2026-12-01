@@ -148,6 +148,7 @@ pub struct Daemon {
     pub(crate) state: Mutex<StateMap>,
     pub(crate) outbox: Mutex<FlushBatch>,
     pub(crate) monitor_tx: broadcast::Sender<MonitorMessage>,
+    pub(crate) session_end_tx: broadcast::Sender<String>,
     pub(crate) effects_tx: mpsc::Sender<Effect>,
     effects_rx: Mutex<Option<mpsc::Receiver<Effect>>>,
     pub(crate) flush_notify: Notify,
@@ -222,6 +223,7 @@ impl Daemon {
     /// the idle watcher.
     pub fn new(options: DaemonOptions) -> Arc<Self> {
         let (monitor_tx, _) = broadcast::channel(options.monitor_capacity.max(1));
+        let (session_end_tx, _) = broadcast::channel(64);
         let (effects_tx, effects_rx) = mpsc::channel(1_024);
         let (errors_tx, errors_rx) = std_mpsc::sync_channel(1_024);
         let errors = ErrorLog::for_paths(&options.paths);
@@ -262,6 +264,7 @@ impl Daemon {
             state: Mutex::new(StateMap::default()),
             outbox: Mutex::new(FlushBatch::default()),
             monitor_tx,
+            session_end_tx,
             effects_tx,
             effects_rx: Mutex::new(Some(effects_rx)),
             flush_notify: Notify::new(),
@@ -284,6 +287,16 @@ impl Daemon {
     /// Resolved directories.
     pub fn paths(&self) -> &Paths {
         &self.paths
+    }
+
+    /// Subscribe to session-end notifications (`session_id` strings).
+    pub fn subscribe_session_end(&self) -> broadcast::Receiver<String> {
+        self.session_end_tx.subscribe()
+    }
+
+    /// Current global effective settings (live-reloaded via `SettingsSource`).
+    pub fn global_settings(&self) -> Arc<Settings> {
+        self.settings_source.settings_for(None)
     }
 
     /// Host adapters, for registering test or future adapters.
@@ -1471,6 +1484,7 @@ impl Daemon {
     }
 
     async fn session_end(self: &Arc<Self>, request: &Request, event: HookEvent) -> HResult<Reply> {
+        let _ = self.session_end_tx.send(event.session_id.clone());
         let seed = self.seed(request, &event);
         self.ensure_session(seed, false).await;
         let tag: Tag = (event.host, event.session_id.clone());

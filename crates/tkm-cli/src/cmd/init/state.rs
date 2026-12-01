@@ -32,6 +32,7 @@ pub(crate) struct Manifest {
     pub instructions_repos: Vec<PathBuf>,
     pub adapter: bool,
     pub skill: bool,
+    pub proxy: bool,
     pub service: Option<ServiceRecord>,
     pub auto_compact: Option<tkm_hosts::codex::AutoCompactRecord>,
 }
