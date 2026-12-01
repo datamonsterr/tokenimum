@@ -161,6 +161,14 @@ pub static FEATURES: &[Feature] = &[
         false,
         "Send periodic cache keep-alive pings (wired by #40)."
     ),
+    // Wired by issue #47.
+    feature!(
+        "fact_extraction_model",
+        "features.fact_extraction_model",
+        false,
+        false,
+        "Extract repository facts from redacted session evidence using Clairic."
+    ),
 ];
 
 /// Return all registered features in registry order.

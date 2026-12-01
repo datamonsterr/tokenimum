@@ -218,8 +218,18 @@ pub(crate) fn explanation(
                     params.detail = super::facts::claim(&fact, redactor);
                 }
                 if params.why.is_empty() {
+                    let is_clairic = fact
+                        .text_params
+                        .get("source")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("clairic");
+                    let prefix = if is_clairic {
+                        "the model-extracted (clairic) fact"
+                    } else {
+                        "the fact"
+                    };
                     params.why = format!(
-                        "the fact was confirmed in {} sessions and contradicted in {}; it fired in {} of {} sessions",
+                        "{prefix} was confirmed in {} sessions and contradicted in {}; it fired in {} of {} sessions",
                         fact.confirmations,
                         fact.contradictions,
                         fact.fire_count,

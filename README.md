@@ -366,6 +366,7 @@ gates (`tkm features on|off <name> [--repo|--local]`):
 | `features.context_budget` | `false` | yes | Per-session context budgets (wired by #41) |
 | `features.model_routing` | `false` | no | Model tier routing (wired by #42) |
 | `features.cache_keepalive` | `false` | no | Cache keep-alive pings (wired by #40) |
+| `features.fact_extraction_model` | `false` | no | Extract repository facts from redacted evidence via Clairic (`decide.cloudflare.clairic_model`) |
 
 ### Prompt-cache keep-alive (`tkm proxy`)
 

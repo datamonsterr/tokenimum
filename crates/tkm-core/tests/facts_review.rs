@@ -75,6 +75,7 @@ fn candidate() -> Candidate {
         },
         scope: Scope::Neutral,
         evidence: Vec::new(),
+        source: FactSource::default(),
     }
 }
 #[test]

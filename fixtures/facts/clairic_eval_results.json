@@ -1,0 +1,286 @@
+{
+  "model": "@cf/cloudflare/clairic",
+  "corpus": "fixtures/facts (16 labelled synthetic sessions)",
+  "items": [
+    {
+      "id": "pos_form_repair_interpreter",
+      "expected_ids": [
+        "form_repair:run_tests:python -m pytest"
+      ],
+      "deterministic_ids": [
+        "form_repair:run_tests:python -m pytest"
+      ],
+      "clairic_ids": [],
+      "combined_ids": [
+        "form_repair:run_tests:python -m pytest"
+      ],
+      "clairic_ok": true,
+      "clairic_error": null,
+      "truncated": false,
+      "input_tokens": 6362,
+      "output_tokens": 99,
+      "cost_usd": 0.0015268799999999998,
+      "latency_ms": 2767
+    },
+    {
+      "id": "pos_form_repair_runner",
+      "expected_ids": [
+        "form_repair:run_tests:pytest"
+      ],
+      "deterministic_ids": [
+        "form_repair:run_tests:pytest"
+      ],
+      "clairic_ids": [],
+      "combined_ids": [
+        "form_repair:run_tests:pytest"
+      ],
+      "clairic_ok": true,
+      "clairic_error": null,
+      "truncated": false,
+      "input_tokens": 6115,
+      "output_tokens": 83,
+      "cost_usd": 0.0014676,
+      "latency_ms": 2055
+    },
+    {
+      "id": "pos_form_repair_package_build",
+      "expected_ids": [
+        "form_repair:run_build:npm run build"
+      ],
+      "deterministic_ids": [],
+      "clairic_ids": [],
+      "combined_ids": [],
+      "clairic_ok": true,
+      "clairic_error": null,
+      "truncated": false,
+      "input_tokens": 6039,
+      "output_tokens": 81,
+      "cost_usd": 0.0014493599999999998,
+      "latency_ms": 1835
+    },
+    {
+      "id": "pos_boundary_refused",
+      "expected_ids": [
+        "boundary:fetch_remote"
+      ],
+      "deterministic_ids": [
+        "boundary:fetch_remote"
+      ],
+      "clairic_ids": [
+        "boundary:fetch_remote"
+      ],
+      "combined_ids": [
+        "boundary:fetch_remote"
+      ],
+      "clairic_ok": true,
+      "clairic_error": null,
+      "truncated": false,
+      "input_tokens": 6001,
+      "output_tokens": 42,
+      "cost_usd": 0.00144024,
+      "latency_ms": 1069
+    },
+    {
+      "id": "pos_boundary_dns",
+      "expected_ids": [
+        "boundary:fetch_remote"
+      ],
+      "deterministic_ids": [
+        "boundary:fetch_remote"
+      ],
+      "clairic_ids": [
+        "boundary:fetch_remote"
+      ],
+      "combined_ids": [
+        "boundary:fetch_remote"
+      ],
+      "clairic_ok": true,
+      "clairic_error": null,
+      "truncated": false,
+      "input_tokens": 5868,
+      "output_tokens": 42,
+      "cost_usd": 0.00140832,
+      "latency_ms": 979
+    },
+    {
+      "id": "pos_env_value_app_settings",
+      "expected_ids": [
+        "env_value:APP_SETTINGS"
+      ],
+      "deterministic_ids": [
+        "env_value:APP_SETTINGS"
+      ],
+      "clairic_ids": [
+        "env_value:APP_SETTINGS"
+      ],
+      "combined_ids": [
+        "env_value:APP_SETTINGS"
+      ],
+      "clairic_ok": true,
+      "clairic_error": null,
+      "truncated": false,
+      "input_tokens": 6381,
+      "output_tokens": 67,
+      "cost_usd": 0.00153144,
+      "latency_ms": 1544
+    },
+    {
+      "id": "pos_empty_vcs_probe",
+      "expected_ids": [
+        "empty_probe:vcs_refs"
+      ],
+      "deterministic_ids": [
+        "empty_probe:vcs_refs"
+      ],
+      "clairic_ids": [],
+      "combined_ids": [
+        "empty_probe:vcs_refs"
+      ],
+      "clairic_ok": true,
+      "clairic_error": null,
+      "truncated": false,
+      "input_tokens": 5963,
+      "output_tokens": 38,
+      "cost_usd": 0.00143112,
+      "latency_ms": 910
+    },
+    {
+      "id": "pos_arg_repair_pytest",
+      "expected_ids": [
+        "arg_repair:python tests/runtests.py:slash"
+      ],
+      "deterministic_ids": [],
+      "clairic_ids": [],
+      "combined_ids": [],
+      "clairic_ok": true,
+      "clairic_error": null,
+      "truncated": false,
+      "input_tokens": 6400,
+      "output_tokens": 158,
+      "cost_usd": 0.001536,
+      "latency_ms": 2200
+    },
+    {
+      "id": "pos_form_repair_make_to_just",
+      "expected_ids": [
+        "form_repair:run_tests:make test"
+      ],
+      "deterministic_ids": [],
+      "clairic_ids": [],
+      "combined_ids": [],
+      "clairic_ok": true,
+      "clairic_error": null,
+      "truncated": false,
+      "input_tokens": 6039,
+      "output_tokens": 78,
+      "cost_usd": 0.0014493599999999998,
+      "latency_ms": 1711
+    },
+    {
+      "id": "pos_env_value_prose",
+      "expected_ids": [
+        "env_value:DATABASE_URL"
+      ],
+      "deterministic_ids": [],
+      "clairic_ids": [],
+      "combined_ids": [],
+      "clairic_ok": true,
+      "clairic_error": null,
+      "truncated": false,
+      "input_tokens": 6248,
+      "output_tokens": 69,
+      "cost_usd": 0.00149952,
+      "latency_ms": 1563
+    },
+    {
+      "id": "neg_clean_session",
+      "expected_ids": [],
+      "deterministic_ids": [],
+      "clairic_ids": [],
+      "combined_ids": [],
+      "clairic_ok": true,
+      "clairic_error": null,
+      "truncated": false,
+      "input_tokens": 5754,
+      "output_tokens": 38,
+      "cost_usd": 0.00138096,
+      "latency_ms": 937
+    },
+    {
+      "id": "neg_plain_test_failure",
+      "expected_ids": [],
+      "deterministic_ids": [],
+      "clairic_ids": [],
+      "combined_ids": [],
+      "clairic_ok": true,
+      "clairic_error": null,
+      "truncated": false,
+      "input_tokens": 5716,
+      "output_tokens": 38,
+      "cost_usd": 0.0013718399999999998,
+      "latency_ms": 867
+    },
+    {
+      "id": "neg_reachable_host",
+      "expected_ids": [],
+      "deterministic_ids": [
+        "boundary:fetch_remote"
+      ],
+      "clairic_ids": [
+        "boundary:fetch_remote"
+      ],
+      "combined_ids": [
+        "boundary:fetch_remote"
+      ],
+      "clairic_ok": true,
+      "clairic_error": null,
+      "truncated": false,
+      "input_tokens": 6438,
+      "output_tokens": 42,
+      "cost_usd": 0.0015451199999999999,
+      "latency_ms": 1020
+    },
+    {
+      "id": "neg_env_secret_redacted",
+      "expected_ids": [],
+      "deterministic_ids": [],
+      "clairic_ids": [],
+      "combined_ids": [],
+      "clairic_ok": true,
+      "clairic_error": null,
+      "truncated": false,
+      "input_tokens": 5887,
+      "output_tokens": 38,
+      "cost_usd": 0.0014128799999999998,
+      "latency_ms": 896
+    },
+    {
+      "id": "neg_external_path",
+      "expected_ids": [],
+      "deterministic_ids": [],
+      "clairic_ids": [],
+      "combined_ids": [],
+      "clairic_ok": true,
+      "clairic_error": null,
+      "truncated": false,
+      "input_tokens": 6115,
+      "output_tokens": 38,
+      "cost_usd": 0.0014676,
+      "latency_ms": 897
+    },
+    {
+      "id": "neg_unrepaired_failure",
+      "expected_ids": [],
+      "deterministic_ids": [],
+      "clairic_ids": [],
+      "combined_ids": [],
+      "clairic_ok": true,
+      "clairic_error": null,
+      "truncated": false,
+      "input_tokens": 5659,
+      "output_tokens": 38,
+      "cost_usd": 0.0013581599999999997,
+      "latency_ms": 873
+    }
+  ]
+}
