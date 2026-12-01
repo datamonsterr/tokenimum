@@ -6,15 +6,23 @@ This harness measures what each new tokenimum feature (`cache_keepalive`, `conte
 
 The harness under `bench/agents/` is implemented in **Node.js** (zero external dependencies, using `node:test` and standard library), directly porting the battle-tested anti-cheat design from `datamonsterr/tokimi`. Keeping the harness in Node.js avoids editing `Cargo.toml` or workspace crates while other issues (#40, #41) are actively modifying `tkmd`.
 
-## Arms
+## Arms (Configurable Per Agent via `arms.json`)
+
+### Codex (`--agent codex`, default)
+
+Codex plan logins cannot use `cache_keepalive` or `model_routing` (ADR 0054), so Codex runs **3 arms** (`off`, `context_budget`, `all`), where `all` enables all features the Codex login can use (existing features + `context_budget`). `cache_keepalive` and `model_routing` are never run on Codex and appear in the results table as `N/A on Codex (plan login refused, ADR 0054)`.
 
 | Arm | `cache_keepalive` | `context_budget` | `model_routing` | Purpose |
 |---|---|---|---|---|
 | `off` | off | off | off | Baseline with all new features disabled |
-| `cache_keepalive` | **on** | off | off | Isolated cache keep-alive effect (especially on >5m / >1h idle waits) |
 | `context_budget` | off | **on** | off | Isolated per-session context token budget effect |
-| `model_routing` | off | off | **on** | Isolated model tier routing effect |
-| `all` | **on** | **on** | **on** | Combined effect of all three features |
+| `all` | off | **on** | off | All features supported by Codex plan login |
+| `cache_keepalive` | *N/A* | — | — | `N/A on Codex (plan login refused, ADR 0054)` |
+| `model_routing` | — | — | *N/A* | `N/A on Codex (plan login refused, ADR 0054)` |
+
+### Optional Claude Code + Anthropic API-key (`--agent claude`)
+
+Arm sets are configured per agent in `bench/agents/arms.json` (override with `--arms-config <path>`). An optional later Claude Code + Anthropic API-key run on the same frozen task set can pass `--agent claude` to run all 5 arms (`off`, `cache_keepalive`, `context_budget`, `model_routing`, `all`).
 
 ## Accounts & Alternation
 
@@ -42,7 +50,7 @@ node bench/agents/run.js --dry-run   # defaults --out to a scratch dir under os.
 
 The dry run:
 - Builds the toy task template (`tests-fixture/make-template.js`).
-- Runs the full 5-arm × 1-task × 3-run = 15-cell matrix alternating across two synthetic accounts (`dry-acct-a`, `dry-acct-b`).
+- Runs the full Codex 3-arm × 1-task × 3-run = 9-cell matrix alternating across two synthetic accounts (`dry-acct-a`, `dry-acct-b`), and renders `N/A on Codex (plan login refused, ADR 0054)` rows for `cache_keepalive` and `model_routing`.
 - Starts an isolated `tkmd` per cell (fresh `HOME`, `XDG_*`, `CODEX_HOME`, short `XDG_RUNTIME_DIR`), applies `tkm features on|off`, runs `tkm init --yes --host codex --home <codex_home>`.
 - Executes `tests-fixture/fake-codex.js`, which emits Codex JSON events, writes a rollout `.jsonl`, and fires `tkm-hook` events.
 - Resets `test_globs`, copies hidden tests, grades (`hidden_cmd` + `suite_cmd`), runs the leak scan, reads back `tokenimum.db` stats, and writes `RESULTS.md` in the scratch `--out` directory.

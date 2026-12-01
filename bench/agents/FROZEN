@@ -1,11 +1,11 @@
 {
-  "sha256": "45ba4ce4e248d206021c396b5674dd63b1a887acdda6b5a87dab2d29e6391f25",
+  "sha256": "8460c2a84b566c7d43101197ebf1b6913be72b6af7a799516b128d4aac023489",
   "frozen_at": "2026-12-01",
   "files": {
-    "bench/agents/lib.js": "24fc4689b5a522aab27759f03c5d9888e63134aaf72ee5d255848ea0dea65543",
+    "bench/agents/lib.js": "d2cd4c40e23cebdf4b69db33b30e33b3e3188ae2e995af096ab01f58c75dda7d",
     "bench/agents/policy.js": "e4defd0a8d17c19b468cadb70a0309c4b70de6c1f8a60cc048357c2f41bcfa39",
     "bench/agents/prepare.js": "115eeabb9eeefe2a12589dcdb1e7e1e2bd1ad40e026201d3693be3029bd06ce0",
-    "bench/agents/run.js": "36615952f6c391b2e0559fe72663bdcf9f3398f40e45af34e2b09ddf403807f9",
+    "bench/agents/run.js": "286150e87cbf80bb817b555398dad430d530d44f762f8efbdfdbd470fe073497",
     "bench/agents/tasks.sha256": "ae7f6006549fcad6cdba7150f85aab2504d6e98a11b19b390adb3e4481fe9aa5",
     "bench/agents/tasks/js-commander-helpgroup/VERIFY.md": "c327c9e23e008d7a56ebbb9f55d1f55530fecb471bfe8c34dcef5f3c82bef5cd",
     "bench/agents/tasks/js-commander-helpgroup/gold.patch": "0bb03be29231b28a90bc6615e7d08577127a62a5c7c095a2f7882c5b5d2a7c83",

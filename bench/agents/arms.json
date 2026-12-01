@@ -1,0 +1,25 @@
+{
+  "codex": {
+    "arms": ["off", "context_budget", "all"],
+    "feature_map": {
+      "off": { "cache_keepalive": false, "context_budget": false, "model_routing": false },
+      "context_budget": { "cache_keepalive": false, "context_budget": true, "model_routing": false },
+      "all": { "cache_keepalive": false, "context_budget": true, "model_routing": false }
+    },
+    "na_arms": {
+      "cache_keepalive": "N/A on Codex (plan login refused, ADR 0054)",
+      "model_routing": "N/A on Codex (plan login refused, ADR 0054)"
+    }
+  },
+  "claude": {
+    "arms": ["off", "cache_keepalive", "context_budget", "model_routing", "all"],
+    "feature_map": {
+      "off": { "cache_keepalive": false, "context_budget": false, "model_routing": false },
+      "cache_keepalive": { "cache_keepalive": true, "context_budget": false, "model_routing": false },
+      "context_budget": { "cache_keepalive": false, "context_budget": true, "model_routing": false },
+      "model_routing": { "cache_keepalive": false, "context_budget": false, "model_routing": true },
+      "all": { "cache_keepalive": true, "context_budget": true, "model_routing": true }
+    },
+    "na_arms": {}
+  }
+}

@@ -2,8 +2,34 @@
 // Pure helpers for the tokenimum agent benchmark harness (Codex CLI + tokenimum).
 // Zero I/O so tests/test_bench.js can cover every decision deterministically.
 
-const ARMS = ['off', 'cache_keepalive', 'context_budget', 'model_routing', 'all'];
 const FEATURES = ['cache_keepalive', 'context_budget', 'model_routing'];
+
+const DEFAULT_AGENT_ARMS = {
+  codex: {
+    arms: ['off', 'context_budget', 'all'],
+    feature_map: {
+      off: { cache_keepalive: false, context_budget: false, model_routing: false },
+      context_budget: { cache_keepalive: false, context_budget: true, model_routing: false },
+      all: { cache_keepalive: false, context_budget: true, model_routing: false },
+    },
+    na_arms: {
+      cache_keepalive: 'N/A on Codex (plan login refused, ADR 0054)',
+      model_routing: 'N/A on Codex (plan login refused, ADR 0054)',
+    },
+  },
+  claude: {
+    arms: ['off', 'cache_keepalive', 'context_budget', 'model_routing', 'all'],
+    feature_map: {
+      off: { cache_keepalive: false, context_budget: false, model_routing: false },
+      cache_keepalive: { cache_keepalive: true, context_budget: false, model_routing: false },
+      context_budget: { cache_keepalive: false, context_budget: true, model_routing: false },
+      model_routing: { cache_keepalive: false, context_budget: false, model_routing: true },
+      all: { cache_keepalive: true, context_budget: true, model_routing: true },
+    },
+    na_arms: {},
+  },
+};
+const ARMS = DEFAULT_AGENT_ARMS.codex.arms;
 
 // Default assumed list prices ($ per 1M tokens) for estimation & fallback costing
 // when provider cost is not directly emitted. Clearly marked as estimates.
@@ -29,20 +55,38 @@ function spread(xs) {
 const sum = (xs) => xs.reduce((s, x) => s + (Number(x) || 0), 0);
 
 // ── arms & feature toggles ──────────────────────────────────────────────────
-function armFeatures(arm) {
-  if (!ARMS.includes(arm)) throw new Error(`unknown arm: ${arm} (expected one of ${ARMS.join(', ')})`);
-  return {
-    cache_keepalive: arm === 'all' || arm === 'cache_keepalive',
-    context_budget: arm === 'all' || arm === 'context_budget',
-    model_routing: arm === 'all' || arm === 'model_routing',
-  };
+function agentSpec(agent = 'codex', armsConfig = null) {
+  const cfg = armsConfig || DEFAULT_AGENT_ARMS;
+  const spec = cfg[agent];
+  if (!spec) throw new Error(`unknown agent: ${agent} (expected one of ${Object.keys(cfg).join(', ')})`);
+  return spec;
 }
 
-function parseArmsSpec(spec) {
-  if (!spec || spec === 'all-arms' || spec === 'matrix') return [...ARMS];
+function armsForAgent(agent = 'codex', armsConfig = null) {
+  return [...agentSpec(agent, armsConfig).arms];
+}
+
+function naArmsForAgent(agent = 'codex', armsConfig = null) {
+  return { ...(agentSpec(agent, armsConfig).na_arms || {}) };
+}
+
+function armFeatures(arm, agent = 'codex', armsConfig = null) {
+  const spec = agentSpec(agent, armsConfig);
+  if (spec.na_arms && spec.na_arms[arm]) {
+    throw new Error(`arm "${arm}" is not enabled for ${agent}: ${spec.na_arms[arm]}`);
+  }
+  if (!spec.arms.includes(arm) || !spec.feature_map || !spec.feature_map[arm]) {
+    throw new Error(`unknown arm "${arm}" for ${agent} (expected one of ${spec.arms.join(', ')})`);
+  }
+  return { ...spec.feature_map[arm] };
+}
+
+function parseArmsSpec(spec, agent = 'codex', armsConfig = null) {
+  const allowed = armsForAgent(agent, armsConfig);
+  if (!spec || spec === 'all-arms' || spec === 'matrix') return allowed;
   const parts = String(spec).split(',').map((s) => s.trim()).filter(Boolean);
   for (const p of parts) {
-    if (!ARMS.includes(p)) throw new Error(`unknown arm: ${p} (expected one of ${ARMS.join(', ')})`);
+    armFeatures(p, agent, armsConfig); // validates against na_arms and allowed arms
   }
   return [...new Set(parts)];
 }
@@ -71,11 +115,11 @@ function assignAccount(accounts, armIdx, taskIdx, runIdx) {
   return accounts[(armIdx + taskIdx + runIdx) % accounts.length];
 }
 
-function buildMatrix({ arms, tasks, runs, accounts }) {
+function buildMatrix({ arms, tasks, runs, accounts, agent = 'codex', armsConfig = null }) {
   const matrix = [];
   for (let ai = 0; ai < arms.length; ai++) {
     const arm = arms[ai];
-    const features = armFeatures(arm);
+    const features = armFeatures(arm, agent, armsConfig);
     for (let ti = 0; ti < tasks.length; ti++) {
       const task = tasks[ti];
       for (let r = 1; r <= runs; r++) {
@@ -509,7 +553,8 @@ function taskTokenEstimate(task) {
   return TASK_PROFILE_DEFAULTS[kind] || TASK_PROFILE_DEFAULTS.short;
 }
 
-function estimateRun({ tasks, arms = ARMS, runs = 3, accounts = [{ name: 'acct-a' }, { name: 'acct-b' }], model = 'gpt-6.2', prices = null }) {
+function estimateRun({ tasks, arms = null, agent = 'codex', armsConfig = null, runs = 3, accounts = [{ name: 'acct-a' }, { name: 'acct-b' }], model = 'gpt-6.2', prices = null }) {
+  const resolvedArms = arms || armsForAgent(agent, armsConfig);
   const prices_assumed = !prices;
   const resolvedPrices = resolvePrices(prices || model);
   const runs_per_account = {};
@@ -524,7 +569,7 @@ function estimateRun({ tasks, arms = ARMS, runs = 3, accounts = [{ name: 'acct-a
   let estimated_cost_usd = 0;
   const per_task = {};
 
-  for (let ai = 0; ai < arms.length; ai++) {
+  for (let ai = 0; ai < resolvedArms.length; ai++) {
     for (let ti = 0; ti < tasks.length; ti++) {
       const task = tasks[ti];
       const est = taskTokenEstimate(task);
@@ -548,10 +593,11 @@ function estimateRun({ tasks, arms = ARMS, runs = 3, accounts = [{ name: 'acct-a
   }
 
   return {
+    agent,
     model,
     prices: resolvedPrices,
     prices_assumed,
-    arms,
+    arms: resolvedArms,
     runs_per_arm_task: runs,
     total_runs,
     runs_per_account,
@@ -563,9 +609,9 @@ function estimateRun({ tasks, arms = ARMS, runs = 3, accounts = [{ name: 'acct-a
 }
 
 module.exports = {
-  ARMS, FEATURES, MODEL_PRICES_PER_M,
+  ARMS, DEFAULT_AGENT_ARMS, FEATURES, MODEL_PRICES_PER_M,
   median, spread, sum,
-  armFeatures, parseArmsSpec,
+  armsForAgent, naArmsForAgent, armFeatures, parseArmsSpec,
   selectAccounts, assignAccount, buildMatrix,
   parseCodexJsonl, codexUsage, estimateTokenCostUsd,
   globToRegex, matchesAnyGlob, parsePorcelain, planTestReset, decideGrade, runWithRetry, formatAttempts,

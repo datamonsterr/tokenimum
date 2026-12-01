@@ -9,8 +9,10 @@ const L = require('./lib');
 
 function parseArgs(argv) {
   const o = {
+    agent: 'codex',
     tasks: 'main',
     arms: 'all-arms',
+    armsFile: fs.existsSync(path.join(__dirname, 'arms.json')) ? path.join(__dirname, 'arms.json') : null,
     runs: 3,
     accountsCount: 2,
     accountsFile: null,
@@ -26,8 +28,10 @@ function parseArgs(argv) {
   };
   for (let i = 0; i < argv.length; i++) {
     switch (argv[i]) {
+      case '--agent': o.agent = need(i++); break;
       case '--tasks': o.tasks = need(i++); break;
       case '--arms': o.arms = need(i++); break;
+      case '--arms-config': o.armsFile = path.resolve(need(i++)); break;
       case '--runs': o.runs = Number(need(i++)); break;
       case '--accounts': {
         const v = need(i++);
@@ -93,12 +97,13 @@ function renderEstimate(est) {
 
 if (require.main === module) {
   const o = parseArgs(process.argv.slice(2));
+  const armsConfig = o.armsFile ? JSON.parse(fs.readFileSync(o.armsFile, 'utf8')) : null;
   const tasks = loadTasks(o.tasksDir, o.tasks);
-  const arms = L.parseArmsSpec(o.arms);
+  const arms = L.parseArmsSpec(o.arms, o.agent, armsConfig);
   const accounts = o.accountsFile
     ? JSON.parse(fs.readFileSync(o.accountsFile, 'utf8'))
     : Array.from({ length: o.accountsCount }, (_, i) => ({ name: `account-${String.fromCharCode(97 + i)}`, codex_home: `/placeholder/${i}` }));
-  const est = L.estimateRun({ tasks, arms, runs: o.runs, accounts, model: o.model, prices: o.prices });
+  const est = L.estimateRun({ tasks, arms, agent: o.agent, armsConfig, runs: o.runs, accounts, model: o.model, prices: o.prices });
   console.log(o.json ? JSON.stringify(est, null, 2) : renderEstimate(est));
 }
 

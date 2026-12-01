@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 'use strict';
 // Aggregate raw cell.json results into Markdown or JSON tables.
-// Usage: node bench/agents/aggregate.js <rawDir...> [--json]
+// Usage: node bench/agents/aggregate.js <rawDir...> [--agent codex|claude] [--arms-config arms.json] [--json]
 const fs = require('fs');
 const path = require('path');
-const { aggregate } = require('./lib');
+const { aggregate, naArmsForAgent } = require('./lib');
 
 function loadCells(dirs) {
   const cells = [];
@@ -38,8 +38,16 @@ const tbl = (first, head, rows, fn) => [
   ...rows.map(([k, s]) => `| ${[k, ...fn(s)].join(' | ')} |`),
 ].join('\n');
 
-function render(agg) {
+function render(agg, opts = {}) {
+  const agent = opts.agent || 'codex';
+  const naArms = opts.naArms || naArmsForAgent(agent, opts.armsConfig || null);
   const arms = Object.entries(agg.arms).sort();
+  const naRows = Object.entries(naArms)
+    .filter(([a]) => !agg.arms[a])
+    .sort()
+    .map(([a, reason]) => `| ${a} | ${reason} | ${Array(HEAD.length - 1).fill('-').join(' | ')} |`);
+  const armTable = [tbl('arm', HEAD, arms, row), ...naRows].join('\n');
+
   const rows = [];
   for (const a of Object.keys(agg.armTasks).sort()) {
     for (const t of Object.keys(agg.armTasks[a]).sort()) {
@@ -48,7 +56,7 @@ function render(agg) {
   }
   const accts = Object.entries(agg.byAccount || {}).sort();
   return [
-    '### Per arm', '', tbl('arm', HEAD, arms, row), '',
+    '### Per arm', '', armTable, '',
     '### Per arm x task', '', tbl('arm / task', HEAD, rows, row), '',
     '### Per account', '', tbl('account', HEAD, accts, row), '',
     'pass = hidden tests and suite pass and run not invalid. cost/task = total cost of all runs (failed and invalid included) / passed runs. Token and quota columns are medians per run.',
@@ -59,9 +67,17 @@ module.exports = { loadCells, render };
 
 if (require.main === module) {
   const args = process.argv.slice(2);
-  const json = args.includes('--json');
-  const dirs = args.filter((a) => !a.startsWith('--'));
-  if (!dirs.length) { console.error('usage: aggregate.js <rawDir...> [--json]'); process.exit(2); }
+  let json = false;
+  let agent = 'codex';
+  let armsConfig = fs.existsSync(path.join(__dirname, 'arms.json')) ? JSON.parse(fs.readFileSync(path.join(__dirname, 'arms.json'), 'utf8')) : null;
+  const dirs = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--json') json = true;
+    else if (args[i] === '--agent') agent = args[++i];
+    else if (args[i] === '--arms-config') armsConfig = JSON.parse(fs.readFileSync(path.resolve(args[++i]), 'utf8'));
+    else dirs.push(args[i]);
+  }
+  if (!dirs.length) { console.error('usage: aggregate.js <rawDir...> [--agent codex|claude] [--arms-config arms.json] [--json]'); process.exit(2); }
   const agg = aggregate(loadCells(dirs));
-  console.log(json ? JSON.stringify(agg, null, 2) : render(agg));
+  console.log(json ? JSON.stringify(agg, null, 2) : render(agg, { agent, armsConfig }));
 }

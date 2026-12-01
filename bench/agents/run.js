@@ -45,7 +45,9 @@ function findTkmBinDir() {
 
 function parseArgs(argv) {
   const o = {
+    agent: 'codex',
     arm: 'all-arms',
+    armsFile: fs.existsSync(path.join(HERE, 'arms.json')) ? path.join(HERE, 'arms.json') : null,
     tasks: null,
     runs: 3,
     parallel: 2,
@@ -66,7 +68,9 @@ function parseArgs(argv) {
   const need = (i) => { if (argv[i + 1] === undefined) die(`${argv[i]} needs a value`); return argv[i + 1]; };
   for (let i = 0; i < argv.length; i++) {
     switch (argv[i]) {
+      case '--agent': o.agent = need(i++); break;
       case '--arm': o.arm = need(i++); break;
+      case '--arms-config': o.armsFile = path.resolve(need(i++)); break;
       case '--tasks': o.tasks = need(i++); break;
       case '--runs': o.runs = Number(need(i++)); break;
       case '--out': o.out = path.resolve(need(i++)); break;
@@ -417,7 +421,8 @@ async function runCell(cell, ctx) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const arms = L.parseArmsSpec(opts.arm);
+  const armsConfig = opts.armsFile ? JSON.parse(fs.readFileSync(opts.armsFile, 'utf8')) : null;
+  const arms = L.parseArmsSpec(opts.arm, opts.agent, armsConfig);
   const allIds = listTaskIds(opts.tasksDir);
   const ids = L.selectTasks(opts.tasks, allIds, loadSets(opts.tasksDir));
   if (!ids.length) die('no tasks selected');
@@ -435,7 +440,7 @@ async function main() {
   }
 
   if (opts.estimate) {
-    const est = L.estimateRun({ tasks, arms, runs: opts.runs, accounts, model: opts.model, prices: opts.prices });
+    const est = L.estimateRun({ tasks, arms, agent: opts.agent, armsConfig, runs: opts.runs, accounts, model: opts.model, prices: opts.prices });
     console.log(renderEstimate(est));
     return;
   }
@@ -452,7 +457,7 @@ async function main() {
 
   fs.mkdirSync(opts.out, { recursive: true });
   const ctx = { opts, frozen: fz.ok ? fz.sha256 : false };
-  const matrix = L.buildMatrix({ arms, tasks, runs: opts.runs, accounts });
+  const matrix = L.buildMatrix({ arms, tasks, runs: opts.runs, accounts, agent: opts.agent, armsConfig });
   const todo = matrix.filter((c) => !fs.existsSync(path.join(opts.out, `${c.arm}__${c.task.id}__r${c.run}`, 'cell.json')));
   console.log(`matrix: ${todo.length} cell(s) to run (${matrix.length - todo.length} already done), tkm=${opts.tkmBinDir || 'unavailable'}`);
 
@@ -480,7 +485,7 @@ async function main() {
       const f = path.join(opts.out, `${c.arm}__${c.task.id}__r${c.run}`, 'cell.json');
       return fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null;
     }).filter(Boolean);
-    const md = render(L.aggregate(cells));
+    const md = render(L.aggregate(cells), { agent: opts.agent, armsConfig });
     fs.writeFileSync(path.join(opts.out, 'RESULTS.md'), md + '\n');
     console.log('\n' + md);
   }
