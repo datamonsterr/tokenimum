@@ -28,35 +28,45 @@ test('median, spread, sum', () => {
 });
 
 // ── arms and feature toggles ─────────────────────────────────────────────────
-test('ARMS and armFeatures cover off, individual features, and all', () => {
-  assert.deepEqual(L.ARMS, ['off', 'cache_keepalive', 'context_budget', 'model_routing', 'all']);
-  assert.deepEqual(L.FEATURES, ['cache_keepalive', 'context_budget', 'model_routing']);
-  assert.deepEqual(L.armFeatures('off'), {
+test('Codex arms are off, context_budget, all; cache_keepalive and model_routing are N/A; Claude arms are configurable', () => {
+  assert.deepEqual(L.armsForAgent('codex'), ['off', 'context_budget', 'all']);
+  assert.deepEqual(L.armFeatures('off', 'codex'), {
     cache_keepalive: false,
     context_budget: false,
     model_routing: false,
   });
-  assert.deepEqual(L.armFeatures('cache_keepalive'), {
-    cache_keepalive: true,
-    context_budget: false,
-    model_routing: false,
-  });
-  assert.deepEqual(L.armFeatures('context_budget'), {
+  assert.deepEqual(L.armFeatures('context_budget', 'codex'), {
     cache_keepalive: false,
     context_budget: true,
     model_routing: false,
   });
-  assert.deepEqual(L.armFeatures('model_routing'), {
+  // On Codex, "all" = existing features + context_budget (no cache_keepalive/model_routing)
+  assert.deepEqual(L.armFeatures('all', 'codex'), {
     cache_keepalive: false,
-    context_budget: false,
-    model_routing: true,
+    context_budget: true,
+    model_routing: false,
   });
-  assert.deepEqual(L.armFeatures('all'), {
+  assert.throws(() => L.armFeatures('cache_keepalive', 'codex'), /N\/A on Codex|not enabled/);
+  assert.throws(() => L.armFeatures('model_routing', 'codex'), /N\/A on Codex|not enabled/);
+  assert.throws(() => L.armFeatures('bogus', 'codex'), /unknown arm|not enabled/);
+
+  assert.deepEqual(L.naArmsForAgent('codex'), {
+    cache_keepalive: 'N/A on Codex (plan login refused, ADR 0054)',
+    model_routing: 'N/A on Codex (plan login refused, ADR 0054)',
+  });
+
+  // Configurable per-agent arm sets allow Claude Code + API-key runs to include cache_keepalive & model_routing
+  assert.deepEqual(L.armsForAgent('claude'), ['off', 'cache_keepalive', 'context_budget', 'model_routing', 'all']);
+  assert.deepEqual(L.armFeatures('cache_keepalive', 'claude'), {
+    cache_keepalive: true,
+    context_budget: false,
+    model_routing: false,
+  });
+  assert.deepEqual(L.armFeatures('all', 'claude'), {
     cache_keepalive: true,
     context_budget: true,
     model_routing: true,
   });
-  assert.throws(() => L.armFeatures('bogus'), /unknown arm/);
 });
 
 // ── matrix building & account alternation ────────────────────────────────────
@@ -67,10 +77,11 @@ test('buildMatrix alternates across two accounts and balances arms/tasks/runs', 
   ];
   const tasks = [{ id: 't1' }, { id: 't2' }];
   const matrix = L.buildMatrix({
-    arms: ['off', 'cache_keepalive', 'all'],
+    arms: ['off', 'context_budget', 'all'],
     tasks,
     runs: 3,
     accounts,
+    agent: 'codex',
   });
   assert.equal(matrix.length, 3 * 2 * 3);
 
@@ -79,7 +90,7 @@ test('buildMatrix alternates across two accounts and balances arms/tasks/runs', 
   assert.deepEqual(offT1, ['acct-a', 'acct-b', 'acct-a']);
 
   // Every arm gets both accounts
-  for (const arm of ['off', 'cache_keepalive', 'all']) {
+  for (const arm of ['off', 'context_budget', 'all']) {
     const names = new Set(matrix.filter((c) => c.arm === arm).map((c) => c.account.name));
     assert.equal(names.size, 2, `arm ${arm} should use both accounts`);
   }
@@ -305,8 +316,20 @@ test('stop-rule evaluates stale, budget, maxIterations, and revert', () => {
   assert.equal(r.revert, false);
 });
 
+test('aggregate.render includes N/A rows for Codex refused arms', () => {
+  const { render } = require(path.join(B, 'aggregate.js'));
+  const agg = L.aggregate([
+    { arm: 'off', task: 't1', account: 'a', pass: true, invalid: false, flaky: false, cost_total_usd: 0.1, usage: { input_tokens: 100, cached_input_tokens: 50, output_tokens: 20 } },
+    { arm: 'context_budget', task: 't1', account: 'b', pass: true, invalid: false, flaky: false, cost_total_usd: 0.08, usage: { input_tokens: 80, cached_input_tokens: 40, output_tokens: 20 } },
+    { arm: 'all', task: 't1', account: 'a', pass: true, invalid: false, flaky: false, cost_total_usd: 0.08, usage: { input_tokens: 80, cached_input_tokens: 40, output_tokens: 20 } },
+  ]);
+  const md = render(agg, { agent: 'codex' });
+  assert.match(md, /\| cache_keepalive \| N\/A on Codex \(plan login refused, ADR 0054\) \|/);
+  assert.match(md, /\| model_routing \| N\/A on Codex \(plan login refused, ADR 0054\) \|/);
+});
+
 // ── cost/quota estimator ─────────────────────────────────────────────────────
-test('estimateRun calculates runs, tokens per account, and cost with custom prices', () => {
+test('estimateRun defaults to Codex 3 arms (72 runs for 8 tasks x 3 runs) and supports custom prices', () => {
   const tasks = [
     { id: 'short-1', session_kind: 'short', timeout_min: 15 },
     { id: 'long-5m', session_kind: 'long_5m', timeout_min: 20 },
@@ -314,15 +337,16 @@ test('estimateRun calculates runs, tokens per account, and cost with custom pric
   ];
   const est = L.estimateRun({
     tasks,
-    arms: ['off', 'cache_keepalive', 'context_budget', 'model_routing', 'all'],
+    agent: 'codex',
     runs: 3,
     accounts: [{ name: 'acct-a' }, { name: 'acct-b' }],
     model: 'gpt-6.2',
     prices: { input: 4.0, cached_input: 0.4, output: 16.0 },
   });
-  assert.equal(est.total_runs, 5 * 3 * 3); // 45 runs
-  assert.equal(est.runs_per_account['acct-a'], 23);
-  assert.equal(est.runs_per_account['acct-b'], 22);
+  assert.deepEqual(est.arms, ['off', 'context_budget', 'all']);
+  assert.equal(est.total_runs, 3 * 3 * 3); // 27 runs
+  assert.equal(est.runs_per_account['acct-a'], 14);
+  assert.equal(est.runs_per_account['acct-b'], 13);
   assert.ok(est.total_tokens > 0);
   assert.ok(est.tokens_per_account['acct-a'] > 0);
   assert.ok(est.tokens_per_account['acct-b'] > 0);
@@ -330,6 +354,8 @@ test('estimateRun calculates runs, tokens per account, and cost with custom pric
   assert.equal(est.prices_assumed, false);
   assert.ok(est.estimated_cost_usd > 0);
 
-  const defaultEst = L.estimateRun({ tasks, arms: ['off'], runs: 1, accounts: [{ name: 'a' }, { name: 'b' }] });
-  assert.equal(defaultEst.prices_assumed, true);
+  const eightTasks = Array.from({ length: 8 }, (_, i) => ({ id: `t${i}`, session_kind: 'short', timeout_min: 15 }));
+  const fullCodexEst = L.estimateRun({ tasks: eightTasks, agent: 'codex', runs: 3, accounts: [{ name: 'a' }, { name: 'b' }] });
+  assert.equal(fullCodexEst.total_runs, 72);
+  assert.equal(fullCodexEst.prices_assumed, true);
 });
