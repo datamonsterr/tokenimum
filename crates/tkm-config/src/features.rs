@@ -65,7 +65,7 @@ pub static FEATURES: &[Feature] = &[
         "features.decisions",
         true,
         false,
-        "Send redacted digests to OpenRouter decision models."
+        "Send redacted digests to the decision provider (Cloudflare Clef by default, or OpenRouter)."
     ),
     feature!(
         "session_folding",
@@ -143,7 +143,7 @@ pub static FEATURES: &[Feature] = &[
         "features.context_budget",
         false,
         true,
-        "Enforce per-session context token budgets (wired by #41)."
+        "Track per-session context size, write a state file and steer compaction at the budget."
     ),
     // Wired by issue #42.
     feature!(
@@ -151,7 +151,7 @@ pub static FEATURES: &[Feature] = &[
         "features.model_routing",
         false,
         false,
-        "Route requests across configured model tiers (wired by #42)."
+        "Route routine Anthropic API-key turns to a cheaper model via tkm proxy."
     ),
     // Wired by issue #40.
     feature!(
@@ -159,7 +159,7 @@ pub static FEATURES: &[Feature] = &[
         "features.cache_keepalive",
         false,
         false,
-        "Send periodic cache keep-alive pings (wired by #40)."
+        "Keep idle Anthropic API-key sessions' prompt cache warm via tkm proxy."
     ),
     // Wired by issue #47.
     feature!(
