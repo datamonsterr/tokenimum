@@ -190,6 +190,7 @@ pub fn run(ctx: &mut Ctx<'_>, args: &InitArgs) -> Result<ExitCode, CliError> {
         });
     failed |= account_report.failed > 0;
     if !installed.is_empty() {
+        sync_context_budget_hosts(ctx)?;
         // Shared service metadata is copied to every home so --host removal cannot lose it.
         let existing = store.list_installs().map_err(state::failure)?;
         let previous = existing
@@ -512,4 +513,54 @@ fn apply(
     state::set_metadata(&mut record, &metadata)?;
     store.upsert_install(&record).map_err(state::failure)?;
     Ok(record)
+}
+
+fn sync_codex_record(
+    record: &mut tkm_store::InstallRecord,
+    metadata: &mut state::Manifest,
+    limit: Option<u64>,
+) -> Result<(), CliError> {
+    if let Some(limit) = limit {
+        let rec = tkm_hosts::codex::apply_auto_compact_limit(
+            &record.agent_home,
+            limit,
+            metadata.auto_compact.as_ref(),
+            false,
+        )
+        .map_err(state::adapter_error)?;
+        state::extend_paths(&mut record.files_written, [rec.path.clone()]);
+        metadata.auto_compact = Some(rec);
+    } else if let Some(ac) = metadata.auto_compact.take() {
+        tkm_hosts::codex::restore_auto_compact_limit(&record.agent_home, &ac, false)
+            .map_err(state::adapter_error)?;
+    }
+    Ok(())
+}
+
+/// Synchronizes Codex `model_auto_compact_token_limit` across all recorded Codex installs.
+pub(crate) fn sync_context_budget_hosts(ctx: &Ctx<'_>) -> Result<(), CliError> {
+    if !ctx.paths.db.try_exists()? {
+        return Ok(());
+    }
+    let cfg = ctx.load_config()?;
+    let enabled = cfg.get_bool("features.context_budget").unwrap_or(false)
+        && cfg.get_bool("features.host_codex").unwrap_or(true)
+        && cfg.get_bool("hosts.codex.enabled").unwrap_or(true);
+    let threshold = u64::try_from(
+        cfg.get_int("context_budget.threshold_tokens")
+            .unwrap_or(100_000),
+    )
+    .unwrap_or(100_000);
+    let store = daemon::open_db_for_write(&ctx.paths)?;
+    let records = store.list_installs().map_err(state::failure)?;
+    for mut record in records {
+        if record.host != Host::Codex {
+            continue;
+        }
+        let mut metadata = state::metadata(&record)?;
+        sync_codex_record(&mut record, &mut metadata, enabled.then_some(threshold))?;
+        state::set_metadata(&mut record, &metadata)?;
+        store.upsert_install(&record).map_err(state::failure)?;
+    }
+    Ok(())
 }

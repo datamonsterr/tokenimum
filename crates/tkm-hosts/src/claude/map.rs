@@ -36,6 +36,9 @@ pub(super) fn map_event(request: &Request) -> Result<Option<HookEvent>, AdapterE
         .or(request.cwd.as_deref())
         .map(PathBuf::from);
     event.timestamp = optional_string(payload, "timestamp")?.and_then(super::time::parse);
+    if kind == EventKind::SessionStart {
+        event.is_compact = optional_string(payload, "source")? == Some("compact");
+    }
     if kind == EventKind::Prompt {
         event.prompt = Some(string(payload, "prompt")?.to_owned());
     }

@@ -9,6 +9,7 @@ use tkm_core::model::{Call, RepoKey, StopReason, Timestamp, Turn};
 use tkm_proto::Host;
 use tkm_store::SessionKey;
 
+use crate::context_budget::ContextBudgetTracker;
 use crate::settings::Settings;
 
 /// Key of a live session.
@@ -104,6 +105,8 @@ pub struct SessionState {
     pub observed_hooks: BTreeSet<String>,
     /// Integration level recorded for this session (`hooks` or `fold-only`).
     pub integration_level: &'static str,
+    /// Per-session context budget tracker and summary.
+    pub context_budget: ContextBudgetTracker,
 }
 
 /// Envelope tracker with its cached value, so `tool_done` never sorts samples.

@@ -40,6 +40,9 @@ pub(super) fn map_event(request: &Request) -> Result<Option<HookEvent>, AdapterE
         .map(PathBuf::from);
 
     match kind {
+        EventKind::SessionStart => {
+            event.is_compact = payload.get("source").and_then(Value::as_str) == Some("compact");
+        }
         EventKind::Prompt => {
             let prompt = payload
                 .get("prompt")

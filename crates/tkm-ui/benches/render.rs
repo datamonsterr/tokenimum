@@ -26,6 +26,7 @@ fn render_benches(c: &mut Criterion) {
             envelope_samples: None,
             envelope_min_samples: None,
             loop_state: "watching".into(),
+            context_tokens: None,
         }));
         state.apply(MonitorMessage::Fact(FactNotice {
             repo: "example/repo".into(),

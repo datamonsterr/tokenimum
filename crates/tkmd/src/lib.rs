@@ -25,6 +25,7 @@
 
 pub mod backing;
 pub mod clock;
+pub mod context_budget;
 pub mod daemon;
 pub mod dashboard;
 pub mod decider;

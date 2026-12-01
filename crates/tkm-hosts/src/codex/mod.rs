@@ -10,6 +10,7 @@ use tkm_proto::{Host, ReplyAction, Request};
 use crate::{AdapterError, HostAdapter, InstallContext, InstallReport, PruneTarget, SessionSource};
 
 mod install;
+pub use install::{AutoCompactRecord, apply_auto_compact_limit, restore_auto_compact_limit};
 mod map;
 mod patch;
 pub mod reader;

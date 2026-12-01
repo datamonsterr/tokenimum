@@ -126,6 +126,7 @@ fn live_hook_event_serde_round_trip_preserves_daemon_inputs() {
             kind: ToolKind::Builtin,
             server: None,
         }],
+        is_compact: false,
     };
     round_trip(&event).unwrap();
 }

@@ -49,6 +49,30 @@ pub struct HostSettings {
     pub level: HostLevel,
 }
 
+/// Context budget settings (`features.context_budget`, `context_budget.*`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContextBudgetConfig {
+    /// Master gate (`features.context_budget`).
+    pub enabled: bool,
+    /// Token threshold at which state is written and compaction/restart is steered.
+    pub threshold_tokens: u64,
+    /// Hysteresis drop below `threshold_tokens` before re-arming.
+    pub hysteresis_tokens: u64,
+    /// Fraction of `threshold_tokens` at which hosts with native auto-compaction steer preparation.
+    pub prepare_ratio: f64,
+}
+
+impl Default for ContextBudgetConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            threshold_tokens: 100_000,
+            hysteresis_tokens: 20_000,
+            prepare_ratio: 0.85,
+        }
+    }
+}
+
 impl Default for HostSettings {
     fn default() -> Self {
         Self {
@@ -98,6 +122,8 @@ pub struct Settings {
     pub decide: DecideConfig,
     /// How long `prompt` waits for relevance scoring before using the cached default block.
     pub relevance_timeout_ms: u64,
+    /// Context budget settings.
+    pub context_budget: ContextBudgetConfig,
     /// Problems found while loading configuration, for `errors.log`.
     pub config_errors: Vec<String>,
 }
@@ -129,6 +155,7 @@ impl Default for Settings {
             decide: DecideConfig::default(),
             pricing: tkm_core::ledger::PriceTable::default(),
             relevance_timeout_ms: 1_200,
+            context_budget: ContextBudgetConfig::default(),
             config_errors: Vec::new(),
         }
     }
@@ -350,6 +377,20 @@ impl Settings {
                     free_probe: slug.ends_with(":free"),
                 })
                 .collect();
+        }
+        out.context_budget.enabled = config.get_bool("features.context_budget").unwrap_or(false);
+        if let Some(v) = unsigned(config, "context_budget.threshold_tokens") {
+            out.context_budget.threshold_tokens = v;
+        }
+        if let Some(v) = unsigned(config, "context_budget.hysteresis_tokens") {
+            out.context_budget.hysteresis_tokens = v;
+        }
+        if let Some(v) = config.get_float("context_budget.prepare_ratio")
+            && v.is_finite()
+            && v > 0.0
+            && v <= 1.0
+        {
+            out.context_budget.prepare_ratio = v;
         }
         out
     }

@@ -48,8 +48,25 @@ struct RepoReport {
     loop_guard: LoopReport,
     pruning: PruneReport,
     spend: SpendReport,
+    context_budget: ContextBudgetReport,
     savings: Vec<HostSavings>,
     last_actions: Vec<ActionReport>,
+}
+#[derive(Serialize)]
+struct ContextBudgetReport {
+    enabled: bool,
+    threshold_tokens: i64,
+    crossings: usize,
+    state_writes: usize,
+    compactions: usize,
+    warnings: usize,
+    sessions: Vec<ContextSessionReport>,
+}
+#[derive(Serialize)]
+struct ContextSessionReport {
+    host: String,
+    session_id: String,
+    context_tokens: Option<u64>,
 }
 #[derive(Serialize)]
 struct HarnessReport {
@@ -521,6 +538,38 @@ fn repo_report(
             unknown_session_costs,
             unknown_decision_costs_today,
         },
+        context_budget: ContextBudgetReport {
+            enabled: config.get_bool("features.context_budget").unwrap_or(false),
+            threshold_tokens: config
+                .get_int("context_budget.threshold_tokens")
+                .unwrap_or(100_000),
+            crossings: events
+                .iter()
+                .filter(|e| e.kind == "context_budget.crossed")
+                .count(),
+            state_writes: events
+                .iter()
+                .filter(|e| e.kind == "context_budget.state_written")
+                .count(),
+            compactions: events
+                .iter()
+                .filter(|e| e.kind == "context_budget.compacted")
+                .count(),
+            warnings: events
+                .iter()
+                .filter(|e| e.kind == "context_budget.warning")
+                .count(),
+            sessions: sessions
+                .iter()
+                .filter(|s| s.ended.is_none() || s.context_tokens.is_some())
+                .take(5)
+                .map(|s| ContextSessionReport {
+                    host: s.key.host.as_str().into(),
+                    session_id: s.key.session_id.clone(),
+                    context_tokens: s.context_tokens,
+                })
+                .collect(),
+        },
         savings,
         last_actions: actions,
     })
@@ -641,6 +690,32 @@ fn render(report: &StatusReport) -> String {
             "  Spend: ${:.6} decisions today / ${:.6} daily cap ({})",
             repo.spend.decisions_today_usd, repo.spend.daily_cap_usd, repo.spend.scope
         );
+        let cb = &repo.context_budget;
+        let _ = writeln!(
+            text,
+            "  Context budget: {} (threshold {}); {} crossings, {} state files, {} compactions",
+            if cb.enabled { "on" } else { "off" },
+            cb.threshold_tokens,
+            cb.crossings,
+            cb.state_writes,
+            cb.compactions,
+        );
+        if cb.warnings > 0 {
+            let _ = writeln!(
+                text,
+                "  Context budget warning: {} crossing(s) on host without live injection channel",
+                cb.warnings
+            );
+        }
+        for s in &cb.sessions {
+            if let Some(tokens) = s.context_tokens {
+                let _ = writeln!(
+                    text,
+                    "  Session {}:{}: {} context tokens",
+                    s.host, s.session_id, tokens
+                );
+            }
+        }
         if repo.spend.unknown_decision_costs_today > 0 {
             let _ = writeln!(
                 text,
@@ -735,6 +810,15 @@ mod tests {
                 pruning: PruneReport {
                     mode: "shadow".into(),
                     pending_proposals: 0,
+                },
+                context_budget: ContextBudgetReport {
+                    enabled: false,
+                    threshold_tokens: 100_000,
+                    crossings: 0,
+                    state_writes: 0,
+                    compactions: 0,
+                    warnings: 0,
+                    sessions: vec![],
                 },
                 spend: SpendReport {
                     decisions_today_usd: 0.0,

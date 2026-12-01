@@ -55,6 +55,7 @@ pub(crate) enum Effect {
     Judge(Box<JudgeJob>),
     Escalate(EscalationJob),
     Resolve(SessionSeed, u64),
+    MeasureContext(Tag),
 }
 
 /// What is known about a session before repository resolution.
@@ -722,6 +723,13 @@ impl Daemon {
             loop_evidence: None,
             observed_hooks: std::collections::BTreeSet::new(),
             integration_level: "hooks",
+            context_budget: crate::context_budget::ContextBudgetTracker {
+                orchestrator_run_id: tkm_integrations::superorchestrator::RunDetector::from_env(
+                    &seed.env,
+                )
+                .map(|r| r.run_id),
+                ..crate::context_budget::ContextBudgetTracker::default()
+            },
         }
     }
 
@@ -888,6 +896,13 @@ impl Daemon {
                 return Ok(noop_reply(host));
             };
             session.last_activity_ms = now;
+            for edit in &call.edits {
+                session.context_budget.record_path(&edit.path);
+            }
+            if call.is_error {
+                session.context_budget.last_error_call =
+                    Some(format!("{}: {}", call.tool, call.output_digest));
+            }
             self.record_hook_seen(
                 session,
                 event.kind,
@@ -1149,6 +1164,8 @@ impl Daemon {
                 .then(|| u32::try_from(session.settings.loop_cfg.envelope_min_samples).ok())
                 .flatten(),
             loop_state: session.loop_state.to_owned(),
+            context_tokens: (session.context_budget.current_context_tokens > 0)
+                .then_some(session.context_budget.current_context_tokens),
         }
     }
 
@@ -1449,6 +1466,7 @@ impl Daemon {
             }
         }
         self.activity.notify_one();
+        self.handle_post_compaction(&tag, &event);
         Ok(self.deliver_pending(request, adapter, &event))
     }
 
@@ -1467,6 +1485,10 @@ impl Daemon {
             let mut outbox = lock(&self.outbox);
             if let Some(session) = guard.sessions.get_mut(&tag) {
                 session.last_activity_ms = self.clock.now_ms();
+                let ctx_tokens = event.usage.context_tokens();
+                if ctx_tokens > 0 {
+                    session.context_budget.current_context_tokens = ctx_tokens;
+                }
             }
             self.finish_turn(
                 &mut guard,
@@ -1481,6 +1503,7 @@ impl Daemon {
                 let _ = self.monitor_tx.send(MonitorMessage::Session(update));
             }
         }
+        self.enqueue(Effect::MeasureContext(tag));
         self.flush_notify.notify_one();
         noop_reply(request.host)
     }
@@ -1563,6 +1586,9 @@ impl Daemon {
                     Effect::Escalate(job) => me.run_escalation(job).await,
                     Effect::Resolve(seed, generation) => {
                         me.resolve_session(seed, generation, false).await;
+                    }
+                    Effect::MeasureContext(tag) => {
+                        me.run_measure_context(tag).await;
                     }
                 }
                 me.inflight.fetch_sub(1, Ordering::SeqCst);

@@ -120,7 +120,7 @@ CREATE TABLE installs (
 
 /// Migrations in schema version order.
 pub(crate) const MIGRATIONS: &[&str] = &[
-    V001, V002, V003, V004, V005, V006, V007, V008, V009, V010, V011,
+    V001, V002, V003, V004, V005, V006, V007, V008, V009, V010, V011, V012,
 ];
 
 /// Distinct judged turns and the first decision timestamp survive daemon restarts.
@@ -360,4 +360,9 @@ pub(crate) const V011: &str = r"
 UPDATE ledger SET priced_cost_usd = 0 WHERE priced_cost_usd IS NULL AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens = 0;
 DELETE FROM skill_evidence WHERE session_id NOT IN (SELECT session_id FROM skill_evidence WHERE loaded > 0);
 DELETE FROM skill_evidence_sessions WHERE session_id NOT IN (SELECT session_id FROM skill_evidence WHERE loaded > 0);
+";
+
+/// Per-session latest context token count for context budget tracking (#41).
+pub(crate) const V012: &str = r"
+ALTER TABLE sessions ADD COLUMN context_tokens INTEGER;
 ";

@@ -308,6 +308,17 @@ To change the global preset:
 tkm config preset offline
 ```
 
+### Context budget
+
+When enabled (`tkm features on context_budget`), `tkmd` tracks each session's latest context size (`input + cache_read + cache_write` tokens) and displays it in `tkm status` and `tkm top`. When a session crosses `context_budget.threshold_tokens`, `tkmd` writes a redacted Markdown + JSON state snapshot under `<data_dir>/context-state/`, steers the agent to update it and compact (or restart-with-state for orchestrator runs), and re-injects the state summary after compaction.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `features.context_budget` | `false` | Enable per-session context budget tracking and steering (live toggleable). |
+| `context_budget.threshold_tokens` | `100000` | Context token threshold before writing a state file and steering compaction. |
+| `context_budget.hysteresis_tokens` | `20000` | Token drop below threshold required to re-arm crossing detection. |
+| `context_budget.prepare_ratio` | `0.85` | Fraction of `threshold_tokens` at which hosts with native auto-compaction steer preparation. |
+
 For model-assisted decisions, run interactive setup and choose a key source, then select
 `balanced`. Setup can read `OPENROUTER_API_KEY`, reuse a key file, or accept hidden key entry.
 Model actions require their configured evidence and calibration gates; adding a key does not

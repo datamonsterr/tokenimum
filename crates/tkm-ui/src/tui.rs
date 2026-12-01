@@ -275,8 +275,15 @@ fn rows(state: &MonitorState, view: &ViewState, pane: Pane) -> Vec<String> {
             .sessions
             .iter()
             .map(|s| {
+                let ctx = s.context_tokens.map_or_else(String::new, |tokens| {
+                    if tokens >= 1_000 {
+                        format!("  ctx {}k", tokens / 1_000)
+                    } else {
+                        format!("  ctx {tokens}")
+                    }
+                });
                 format!(
-                    "{}  {}  {}  turn {}  calls {} / {}  {}",
+                    "{}  {}  {}  turn {}  calls {} / {}  {}{}",
                     s.host.as_str(),
                     s.session_id,
                     s.repo.as_deref().unwrap_or("-"),
@@ -284,7 +291,8 @@ fn rows(state: &MonitorState, view: &ViewState, pane: Pane) -> Vec<String> {
                         .map_or_else(|| "-".into(), |turn| turn.to_string()),
                     s.turn_calls,
                     envelope_cell(s),
-                    s.loop_state
+                    s.loop_state,
+                    ctx,
                 )
             })
             .collect(),
@@ -851,6 +859,7 @@ mod ordering_tests {
             envelope_samples: None,
             envelope_min_samples: None,
             loop_state: "off".into(),
+            context_tokens: None,
         })
     }
 
@@ -980,6 +989,7 @@ mod ordering_tests {
                     envelope_samples: None,
                     envelope_min_samples: None,
                     loop_state: "off".into(),
+                    context_tokens: None,
                 }),
             ))
             .map_err(|_| ())?;
@@ -1005,6 +1015,7 @@ mod ordering_tests {
                             envelope_samples: None,
                             envelope_min_samples: None,
                             loop_state: "off".into(),
+                            context_tokens: None,
                         },
                     ),
                 ))
@@ -1038,6 +1049,7 @@ mod ordering_tests {
                         envelope_samples: None,
                         envelope_min_samples: None,
                         loop_state: "off".into(),
+                        context_tokens: None,
                     },
                 )]
             },
@@ -1055,5 +1067,26 @@ mod ordering_tests {
             Some(2)
         );
         Ok(())
+    }
+
+    #[test]
+    fn session_row_renders_context_tokens() {
+        let mut state = MonitorState::default();
+        state.sessions.push(tkm_proto::monitor::SessionUpdate {
+            host: tkm_proto::Host::Claude,
+            session_id: "s1".into(),
+            turn_id: Some(1),
+            repo: Some("repo".into()),
+            phase: "active".into(),
+            turn_calls: 3,
+            envelope: None,
+            envelope_samples: None,
+            envelope_min_samples: None,
+            loop_state: "watching".into(),
+            context_tokens: Some(105_000),
+        });
+        let view = ViewState::default();
+        let rendered = rows(&state, &view, Pane::Sessions);
+        assert!(rendered[0].contains("105k"), "{}", rendered[0]);
     }
 }

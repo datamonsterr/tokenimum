@@ -57,6 +57,9 @@ pub(crate) fn map_event(request: &Request) -> Result<Option<HookEvent>, AdapterE
     let mut event = HookEvent::new(Host::Codex, kind, session_id);
     event.cwd = cwd.map(PathBuf::from);
     match kind {
+        EventKind::SessionStart => {
+            event.is_compact = payload.get("source").and_then(Value::as_str) == Some("compact");
+        }
         EventKind::Prompt => {
             event.turn_id = string_field(payload, "turn_id");
             event.prompt =

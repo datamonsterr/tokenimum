@@ -123,6 +123,7 @@ impl Daemon {
             };
             session.settings = live_settings;
             session.last_activity_ms = now;
+            session.context_budget.record_prompt(&prompt);
             *turn_seq += 1;
             self.begin_turn(session, *turn_seq, prompt.clone());
             PromptContext {
