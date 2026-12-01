@@ -271,6 +271,11 @@ async fn bearer_request_is_refused_and_never_pinged() {
         1,
         "Bearer request must never trigger a keep-alive ping"
     );
+    assert_eq!(
+        proxy.cached_session_count(),
+        0,
+        "Bearer request must never be stored in memory"
+    );
 
     proxy.shutdown().await;
     daemon.shutdown().await;
@@ -286,7 +291,9 @@ async fn bearer_request_is_refused_and_never_pinged() {
         refused
             .reason
             .as_deref()
-            .is_some_and(|r| r.contains("Bearer"))
+            .is_some_and(|r| r.contains("subscription login detected: run `tkm proxy disable claude`")),
+        "{:?}",
+        refused.reason
     );
 }
 
