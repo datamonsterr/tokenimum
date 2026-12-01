@@ -18,7 +18,9 @@ use axum::routing::any;
 use futures_util::stream;
 use sha2::{Digest, Sha256};
 use tkm_core::model::Usage;
-use tkm_store::{KeepalivePingRecord, KeepaliveSavingRecord, KeepaliveSessionRecord};
+use tkm_store::{
+    KeepalivePingRecord, KeepaliveSavingRecord, KeepaliveSessionRecord, RoutingTurnRecord,
+};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -128,6 +130,7 @@ enum DbWrite {
     Session(KeepaliveSessionRecord),
     Ping(KeepalivePingRecord),
     Saving(KeepaliveSavingRecord),
+    RoutingTurn(RoutingTurnRecord),
     Flush(oneshot::Sender<()>),
 }
 
@@ -137,6 +140,7 @@ struct ProxyState {
     client: reqwest::Client,
     config: ProxyConfig,
     cache: Arc<Mutex<SessionCache>>,
+    router: Arc<crate::routing::RouterState>,
     db_tx: mpsc::UnboundedSender<DbWrite>,
 }
 
@@ -201,6 +205,9 @@ impl ProxyServer {
                             DbWrite::Saving(rec) => {
                                 let _ = store.insert_keepalive_saving(&rec);
                             }
+                            DbWrite::RoutingTurn(rec) => {
+                                let _ = store.insert_routing_turn(&rec);
+                            }
                             DbWrite::Flush(_) => {}
                         }
                     }
@@ -213,6 +220,7 @@ impl ProxyServer {
             client,
             config,
             cache: cache.clone(),
+            router: Arc::new(crate::routing::RouterState::new()),
             db_tx: db_tx.clone(),
         };
         let app = Router::new()
@@ -526,9 +534,47 @@ async fn handle_proxy(State(state): State<ProxyState>, req: Request) -> Response
             .path()
             .trim_end_matches('/')
             .ends_with("/messages");
-    if is_messages_post {
-        inspect_and_schedule(&state, &settings, &parts.headers, &bytes, ping_headers);
-    }
+
+    let mut routing_eval: Option<(String, String, crate::routing::RouteEvaluation)> = None;
+    let forward_bytes = if is_messages_post {
+        let (login_kind, _) = detect_login(&parts.headers);
+        let session_key = session_key_for(&parts.headers, &bytes);
+        let host = settings
+            .routing
+            .hosts
+            .first()
+            .or_else(|| settings.keepalive_hosts.first())
+            .cloned()
+            .unwrap_or_else(|| "claude".to_owned());
+
+        let evaluated = if login_kind == LoginKind::ApiKey && settings.routing_active() {
+            let ttl = serde_json::from_slice::<serde_json::Value>(&bytes)
+                .map_or(Duration::from_secs(300), |v| detect_ttl(&v));
+            let eval = crate::routing::evaluate_request(
+                &state.daemon,
+                &state.router,
+                &settings,
+                &host,
+                &session_key,
+                &parts.headers,
+                bytes,
+                ttl,
+            )
+            .await;
+            let body_out = eval.body.clone();
+            if eval.should_record {
+                routing_eval = Some((session_key, host, eval));
+            }
+            body_out
+        } else {
+            bytes
+        };
+
+        inspect_and_schedule(&state, &settings, &parts.headers, &evaluated, ping_headers);
+        evaluated
+    } else {
+        bytes
+    };
 
     let Ok(method) = reqwest::Method::from_bytes(parts.method.as_str().as_bytes()) else {
         return (StatusCode::BAD_REQUEST, "invalid method").into_response();
@@ -537,7 +583,7 @@ async fn handle_proxy(State(state): State<ProxyState>, req: Request) -> Response
         .client
         .request(method, &upstream_url)
         .headers(forward_headers)
-        .body(bytes)
+        .body(forward_bytes)
         .send()
         .await
     {
@@ -577,13 +623,58 @@ async fn handle_proxy(State(state): State<ProxyState>, req: Request) -> Response
         }
     }
 
-    let stream = stream::unfold(upstream_resp, |mut resp| async move {
-        match resp.chunk().await {
-            Ok(Some(chunk)) => Some((Ok::<Bytes, std::io::Error>(chunk), resp)),
-            Ok(None) => None,
-            Err(err) => Some((Err(std::io::Error::other(err.to_string())), resp)),
-        }
-    });
+    let content_type = resp_headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let tracker = routing_eval
+        .as_ref()
+        .map(|_| crate::routing::UsageTracker::new(content_type.as_deref()));
+    let stream_state = (
+        upstream_resp,
+        tracker,
+        routing_eval,
+        settings.pricing.clone(),
+        state.db_tx.clone(),
+    );
+    let stream = stream::unfold(
+        stream_state,
+        |(mut resp, mut tracker, mut eval, pricing, db_tx)| async move {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    if let Some(t) = tracker.as_mut() {
+                        t.push(&chunk);
+                    }
+                    Some((
+                        Ok::<Bytes, std::io::Error>(chunk),
+                        (resp, tracker, eval, pricing, db_tx),
+                    ))
+                }
+                Ok(None) => {
+                    if let (Some(t), Some((session_key, host, ev))) = (tracker.take(), eval.take())
+                    {
+                        let realized_cost_usd = t.finish(&pricing, &ev.routed_model);
+                        let _ = db_tx.send(DbWrite::RoutingTurn(RoutingTurnRecord {
+                            session_key,
+                            host,
+                            original_model: ev.original_model,
+                            routed_model: ev.routed_model,
+                            decision: ev.decision,
+                            confidence: ev.confidence,
+                            estimated_saving_usd: ev.estimated_saving_usd,
+                            realized_cost_usd,
+                            routed_at: now_ms(),
+                        }));
+                    }
+                    None
+                }
+                Err(err) => Some((
+                    Err(std::io::Error::other(err.to_string())),
+                    (resp, tracker, eval, pricing, db_tx),
+                )),
+            }
+        },
+    );
     let mut response = Response::new(Body::from_stream(stream));
     *response.status_mut() = status;
     *response.headers_mut() = resp_headers;

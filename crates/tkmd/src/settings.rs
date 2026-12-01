@@ -82,6 +82,91 @@ impl Default for HostSettings {
     }
 }
 
+/// Per-harness host settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutingPair {
+    /// Optional harness name (e.g. `claude`). `None` applies to all opted-in harnesses.
+    pub host: Option<String>,
+    /// Strong model identifier to match.
+    pub strong: String,
+    /// Cheaper model identifier to route to.
+    pub cheap: String,
+}
+
+impl RoutingPair {
+    /// Parses `<host>:<strong_model>=<cheap_model>` or `<strong_model>=<cheap_model>`.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        let (left, cheap) = trimmed.split_once('=')?;
+        let cheap = cheap.trim();
+        if cheap.is_empty() {
+            return None;
+        }
+        if let Some((host, strong)) = left.split_once(':') {
+            let host = host.trim();
+            let strong = strong.trim();
+            if host.is_empty() || strong.is_empty() {
+                return None;
+            }
+            Some(Self {
+                host: Some(host.to_owned()),
+                strong: strong.to_owned(),
+                cheap: cheap.to_owned(),
+            })
+        } else {
+            let strong = left.trim();
+            if strong.is_empty() {
+                return None;
+            }
+            Some(Self {
+                host: None,
+                strong: strong.to_owned(),
+                cheap: cheap.to_owned(),
+            })
+        }
+    }
+}
+
+/// Per-turn proxy model routing settings (`routing.*`).
+#[derive(Debug, Clone)]
+pub struct RoutingConfig {
+    /// Harnesses opted in to per-turn model routing (`routing.hosts`).
+    pub hosts: Vec<String>,
+    /// Configured strong -> cheap model pairs (`routing.pairs`).
+    pub pairs: Vec<RoutingPair>,
+    /// Minimum Clef confidence required to downgrade a routine turn (`routing.min_confidence`).
+    pub min_confidence: f64,
+    /// Maximum time in milliseconds to wait for a routing decision (`routing.timeout_ms`).
+    pub timeout_ms: u64,
+    /// Role and mode markers that never downgrade (`routing.always_strong`).
+    pub always_strong: Vec<String>,
+}
+
+impl Default for RoutingConfig {
+    fn default() -> Self {
+        Self {
+            hosts: Vec::new(),
+            pairs: vec![RoutingPair {
+                host: Some("claude".to_owned()),
+                strong: "claude-opus-5-5".to_owned(),
+                cheap: "claude-sonnet-5-5".to_owned(),
+            }],
+            min_confidence: 0.85,
+            timeout_ms: 300,
+            always_strong: vec![
+                "orchestrator".to_owned(),
+                "conductor".to_owned(),
+                "pr-reviewer".to_owned(),
+                "planner".to_owned(),
+                "reviewer".to_owned(),
+                "plan_mode".to_owned(),
+                "first_turn".to_owned(),
+            ],
+        }
+    }
+}
+
 /// Settings read by the daemon.
 #[derive(Debug, Clone)]
 #[allow(clippy::struct_excessive_bools)]
@@ -106,6 +191,10 @@ pub struct Settings {
     pub ledger_enabled: bool,
     /// Whether cache keep-alive (`features.cache_keepalive`) is enabled.
     pub cache_keepalive_enabled: bool,
+    /// Whether per-turn model routing (`features.model_routing`) is enabled.
+    pub model_routing_enabled: bool,
+    /// Model routing settings (`routing.*`).
+    pub routing: RoutingConfig,
     /// Local HTTP pass-through proxy port on `127.0.0.1`.
     pub proxy_port: u16,
     /// Upstream Anthropic API base URL.
@@ -161,6 +250,8 @@ impl Default for Settings {
             session_folding_enabled: true,
             ledger_enabled: true,
             cache_keepalive_enabled: false,
+            model_routing_enabled: false,
+            routing: RoutingConfig::default(),
             proxy_port: 7879,
             anthropic_upstream: "https://api.anthropic.com".to_owned(),
             keepalive_hosts: Vec::new(),
@@ -331,6 +422,25 @@ impl Settings {
         out.ledger_enabled = config.get_bool("ledger.enabled").unwrap_or(true)
             && config.get_bool("features.ledger").unwrap_or(true);
         out.cache_keepalive_enabled = config.get_bool("features.cache_keepalive").unwrap_or(false);
+        out.model_routing_enabled = config.get_bool("features.model_routing").unwrap_or(false);
+        if let Some(hosts) = config.get_list("routing.hosts") {
+            out.routing.hosts = hosts.to_vec();
+        }
+        if let Some(pairs) = config.get_list("routing.pairs") {
+            out.routing.pairs = pairs
+                .iter()
+                .filter_map(|raw| RoutingPair::parse(raw))
+                .collect();
+        }
+        if let Some(min_conf) = config.get_float("routing.min_confidence") {
+            out.routing.min_confidence = min_conf;
+        }
+        if let Some(timeout_ms) = unsigned::<u64>(config, "routing.timeout_ms") {
+            out.routing.timeout_ms = timeout_ms;
+        }
+        if let Some(always_strong) = config.get_list("routing.always_strong") {
+            out.routing.always_strong = always_strong.to_vec();
+        }
         if let Some(port) = unsigned::<u16>(config, "proxy.port") {
             out.proxy_port = port;
         }
@@ -505,7 +615,7 @@ impl Settings {
         self.hosts.get(host.as_str()).copied().unwrap_or_default()
     }
 
-    /// Returns whether the local pass-through proxy should be active.
+    /// Returns whether the local pass-through proxy should be active for cache keep-alive.
     #[must_use]
     pub fn proxy_active(&self) -> bool {
         self.cache_keepalive_enabled
@@ -513,6 +623,22 @@ impl Settings {
                 name.parse::<tkm_proto::Host>()
                     .is_ok_and(|host| self.host(host).enabled)
             })
+    }
+
+    /// Returns whether per-turn model routing is active for at least one enabled harness.
+    #[must_use]
+    pub fn routing_active(&self) -> bool {
+        self.model_routing_enabled
+            && self.routing.hosts.iter().any(|name| {
+                name.parse::<tkm_proto::Host>()
+                    .is_ok_and(|host| self.host(host).enabled)
+            })
+    }
+
+    /// Returns whether the local pass-through proxy listener should be running.
+    #[must_use]
+    pub fn proxy_needed(&self) -> bool {
+        self.proxy_active() || self.routing_active()
     }
 
     /// Loads the layered configuration for a repository root and maps it. A configuration that

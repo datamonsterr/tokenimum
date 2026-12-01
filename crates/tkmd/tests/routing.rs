@@ -13,7 +13,7 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::any;
 use common::*;
 use tkm_core::ledger::{Price, PriceTable};
@@ -23,7 +23,7 @@ use tkm_store::Store;
 use tkmd::daemon::DaemonOptions;
 use tkmd::decider::{BoxFuture, Decider};
 use tkmd::proxy::{ProxyConfig, ProxyServer};
-use tkmd::settings::{FileSettings, FixedSettings, RoutingPair, Settings};
+use tkmd::settings::{FileSettings, FixedSettings, RoutingConfig, RoutingPair, Settings};
 
 #[derive(Clone)]
 struct RecordedRequest {
@@ -48,7 +48,8 @@ async fn mock_handler(
             hdrs.insert(k.as_str().to_ascii_lowercase(), s.to_owned());
         }
     }
-    let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
     let model = parsed
         .get("model")
         .and_then(|m| m.as_str())
@@ -71,7 +72,9 @@ async fn mock_handler(
         return Response::builder()
             .status(StatusCode::OK)
             .header("content-type", "text/event-stream")
-            .body(axum::body::Body::from_stream(futures_util::stream::iter(chunks)))
+            .body(axum::body::Body::from_stream(futures_util::stream::iter(
+                chunks,
+            )))
             .unwrap();
     }
 
@@ -212,22 +215,31 @@ fn routing_pricing() -> PriceTable {
 }
 
 fn routing_settings(upstream: String) -> Settings {
-    let mut s = Settings::default();
-    s.anthropic_upstream = upstream;
-    s.model_routing_enabled = true;
-    s.routing.hosts = vec!["claude".to_owned()];
-    s.routing.pairs = vec![RoutingPair {
-        host: Some("claude".to_owned()),
-        strong: "claude-opus-5-5".to_owned(),
-        cheap: "claude-sonnet-5-5".to_owned(),
-    }];
-    s.routing.min_confidence = 0.85;
-    s.routing.timeout_ms = 300;
-    s.pricing = routing_pricing();
-    s
+    Settings {
+        anthropic_upstream: upstream,
+        model_routing_enabled: true,
+        routing: RoutingConfig {
+            hosts: vec!["claude".to_owned()],
+            pairs: vec![RoutingPair {
+                host: Some("claude".to_owned()),
+                strong: "claude-opus-5-5".to_owned(),
+                cheap: "claude-sonnet-5-5".to_owned(),
+            }],
+            min_confidence: 0.85,
+            timeout_ms: 300,
+            ..RoutingConfig::default()
+        },
+        pricing: routing_pricing(),
+        ..Settings::default()
+    }
 }
 
-fn messages_payload(model: &str, system: &str, user_msg: &str, cached_prefix_chars: usize) -> serde_json::Value {
+fn messages_payload(
+    model: &str,
+    system: &str,
+    user_msg: &str,
+    cached_prefix_chars: usize,
+) -> serde_json::Value {
     let mut messages = Vec::new();
     if cached_prefix_chars > 0 {
         let pad = "a".repeat(cached_prefix_chars);
@@ -282,7 +294,9 @@ async fn routine_high_confidence_rewrites_only_model_after_first_turn_and_record
         confidence: 0.92,
     });
     let mut opts = DaemonOptions::new(env.paths.clone());
-    opts.settings_source = Arc::new(FixedSettings::new(routing_settings(format!("http://{up_addr}"))));
+    opts.settings = Arc::new(FixedSettings::new(routing_settings(format!(
+        "http://{up_addr}"
+    ))));
     opts.decider = decider.clone();
     let daemon = tkmd::daemon::Daemon::new(opts);
 
@@ -303,7 +317,14 @@ async fn routine_high_confidence_rewrites_only_model_after_first_turn_and_record
         "messages": [{"role": "user", "content": "Inspect Cargo.toml"}],
         "temperature": 0.2
     });
-    let _ = post_messages(&client, proxy.addr(), "sess-r1", ("x-api-key", "sk-ant-test"), &turn1).await;
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-r1",
+        ("x-api-key", "sk-ant-test"),
+        &turn1,
+    )
+    .await;
 
     // Turn 2 (routine, small prefix, positive saving): MUST downgrade to claude-sonnet-5-5 and change nothing else.
     let turn2 = serde_json::json!({
@@ -317,17 +338,28 @@ async fn routine_high_confidence_rewrites_only_model_after_first_turn_and_record
         ],
         "temperature": 0.2
     });
-    let resp = post_messages(&client, proxy.addr(), "sess-r1", ("x-api-key", "sk-ant-test"), &turn2).await;
+    let resp = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-r1",
+        ("x-api-key", "sk-ant-test"),
+        &turn2,
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::OK);
     let _ = resp.bytes().await.unwrap();
 
-    let reqs = up.requests.lock().unwrap();
+    let reqs = up.requests.lock().unwrap().clone();
     assert_eq!(reqs.len(), 2);
     assert_eq!(reqs[0].body["model"], "claude-opus-5-5");
     assert_eq!(reqs[1].body["model"], "claude-sonnet-5-5");
     assert_eq!(reqs[1].body["max_tokens"], 1024);
     assert_eq!(reqs[1].body["temperature"], 0.2);
     assert_eq!(reqs[1].body["messages"], turn2["messages"]);
+    assert_eq!(
+        reqs[1].headers.get("x-api-key").map(String::as_str),
+        Some("sk-ant-test")
+    );
 
     // Verify digest sent to Clef did not contain raw secrets or code blocks
     let digest = decider.last_digest().unwrap();
@@ -356,7 +388,7 @@ async fn low_confidence_timeout_and_error_keep_strong_model() {
     let mut settings = routing_settings(format!("http://{up_addr}"));
     settings.routing.timeout_ms = 50;
     let mut opts = DaemonOptions::new(env.paths.clone());
-    opts.settings_source = Arc::new(FixedSettings::new(settings));
+    opts.settings = Arc::new(FixedSettings::new(settings));
     opts.decider = decider.clone();
     let daemon = tkmd::daemon::Daemon::new(opts);
 
@@ -371,21 +403,49 @@ async fn low_confidence_timeout_and_error_keep_strong_model() {
 
     // Seed turn 1
     let t1 = messages_payload("claude-opus-5-5", "sys", "hi", 0);
-    let _ = post_messages(&client, proxy.addr(), "sess-fail", ("x-api-key", "sk-ant-test"), &t1).await;
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-fail",
+        ("x-api-key", "sk-ant-test"),
+        &t1,
+    )
+    .await;
 
     // Turn 2: low confidence
     let t2 = messages_payload("claude-opus-5-5", "sys", "run tests", 100);
-    let _ = post_messages(&client, proxy.addr(), "sess-fail", ("x-api-key", "sk-ant-test"), &t2).await;
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-fail",
+        ("x-api-key", "sk-ant-test"),
+        &t2,
+    )
+    .await;
 
     // Turn 3: timeout
     decider.set_behavior(MockDecisionBehavior::Delay(Duration::from_millis(200)));
-    let _ = post_messages(&client, proxy.addr(), "sess-fail", ("x-api-key", "sk-ant-test"), &t2).await;
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-fail",
+        ("x-api-key", "sk-ant-test"),
+        &t2,
+    )
+    .await;
 
     // Turn 4: error
     decider.set_behavior(MockDecisionBehavior::Error);
-    let _ = post_messages(&client, proxy.addr(), "sess-fail", ("x-api-key", "sk-ant-test"), &t2).await;
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-fail",
+        ("x-api-key", "sk-ant-test"),
+        &t2,
+    )
+    .await;
 
-    let reqs = up.requests.lock().unwrap();
+    let reqs = up.requests.lock().unwrap().clone();
     assert_eq!(reqs.len(), 4);
     for r in reqs.iter() {
         assert_eq!(r.body["model"], "claude-opus-5-5");
@@ -403,7 +463,9 @@ async fn bearer_oauth_is_never_routed() {
         confidence: 0.99,
     });
     let mut opts = DaemonOptions::new(env.paths.clone());
-    opts.settings_source = Arc::new(FixedSettings::new(routing_settings(format!("http://{up_addr}"))));
+    opts.settings = Arc::new(FixedSettings::new(routing_settings(format!(
+        "http://{up_addr}"
+    ))));
     opts.decider = decider.clone();
     let daemon = tkmd::daemon::Daemon::new(opts);
 
@@ -418,11 +480,25 @@ async fn bearer_oauth_is_never_routed() {
 
     let t1 = messages_payload("claude-opus-5-5", "sys", "hi", 0);
     let t2 = messages_payload("claude-opus-5-5", "sys", "format file", 100);
-    let _ = post_messages(&client, proxy.addr(), "sess-oauth", ("authorization", "Bearer oauth-tok"), &t1).await;
-    let _ = post_messages(&client, proxy.addr(), "sess-oauth", ("authorization", "Bearer oauth-tok"), &t2).await;
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-oauth",
+        ("authorization", "Bearer oauth-tok"),
+        &t1,
+    )
+    .await;
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-oauth",
+        ("authorization", "Bearer oauth-tok"),
+        &t2,
+    )
+    .await;
 
     assert_eq!(decider.call_count(), 0);
-    let reqs = up.requests.lock().unwrap();
+    let reqs = up.requests.lock().unwrap().clone();
     assert_eq!(reqs[0].body["model"], "claude-opus-5-5");
     assert_eq!(reqs[1].body["model"], "claude-opus-5-5");
 
@@ -438,7 +514,9 @@ async fn always_strong_roles_are_never_downgraded() {
         confidence: 0.99,
     });
     let mut opts = DaemonOptions::new(env.paths.clone());
-    opts.settings_source = Arc::new(FixedSettings::new(routing_settings(format!("http://{up_addr}"))));
+    opts.settings = Arc::new(FixedSettings::new(routing_settings(format!(
+        "http://{up_addr}"
+    ))));
     opts.decider = decider.clone();
     let daemon = tkmd::daemon::Daemon::new(opts);
 
@@ -453,7 +531,14 @@ async fn always_strong_roles_are_never_downgraded() {
 
     // Seed turn 1
     let t1 = messages_payload("claude-opus-5-5", "sys", "start", 0);
-    let _ = post_messages(&client, proxy.addr(), "sess-strong", ("x-api-key", "sk-ant-test"), &t1).await;
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-strong",
+        ("x-api-key", "sk-ant-test"),
+        &t1,
+    )
+    .await;
 
     // Plan mode
     let plan = messages_payload(
@@ -462,7 +547,14 @@ async fn always_strong_roles_are_never_downgraded() {
         "outline steps",
         100,
     );
-    let _ = post_messages(&client, proxy.addr(), "sess-strong", ("x-api-key", "sk-ant-test"), &plan).await;
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-strong",
+        ("x-api-key", "sk-ant-test"),
+        &plan,
+    )
+    .await;
 
     // PR reviewer subagent in system prompt
     let reviewer = messages_payload(
@@ -471,10 +563,17 @@ async fn always_strong_roles_are_never_downgraded() {
         "check diff",
         100,
     );
-    let _ = post_messages(&client, proxy.addr(), "sess-strong", ("x-api-key", "sk-ant-test"), &reviewer).await;
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-strong",
+        ("x-api-key", "sk-ant-test"),
+        &reviewer,
+    )
+    .await;
 
     assert_eq!(decider.call_count(), 0);
-    let reqs = up.requests.lock().unwrap();
+    let reqs = up.requests.lock().unwrap().clone();
     for r in reqs.iter() {
         assert_eq!(r.body["model"], "claude-opus-5-5");
     }
@@ -491,7 +590,9 @@ async fn cache_aware_cost_model_refuses_downgrade_when_cache_write_exceeds_savin
         confidence: 0.99,
     });
     let mut opts = DaemonOptions::new(env.paths.clone());
-    opts.settings_source = Arc::new(FixedSettings::new(routing_settings(format!("http://{up_addr}"))));
+    opts.settings = Arc::new(FixedSettings::new(routing_settings(format!(
+        "http://{up_addr}"
+    ))));
     opts.decider = decider.clone();
     let daemon = tkmd::daemon::Daemon::new(opts);
 
@@ -507,13 +608,27 @@ async fn cache_aware_cost_model_refuses_downgrade_when_cache_write_exceeds_savin
     // Turn 1: establishes warm cache on strong model
     let long_prefix = 400_000; // ~100k tokens
     let t1 = messages_payload("claude-opus-5-5", "sys", "start", long_prefix);
-    let _ = post_messages(&client, proxy.addr(), "sess-cache", ("x-api-key", "sk-ant-test"), &t1).await;
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-cache",
+        ("x-api-key", "sk-ant-test"),
+        &t1,
+    )
+    .await;
 
     // Turn 2: routine turn with 100k cached prefix -> cheap cache write ($0.25) > strong cache read ($0.02) + output saving
     let t2 = messages_payload("claude-opus-5-5", "sys", "list files", long_prefix);
-    let _ = post_messages(&client, proxy.addr(), "sess-cache", ("x-api-key", "sk-ant-test"), &t2).await;
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-cache",
+        ("x-api-key", "sk-ant-test"),
+        &t2,
+    )
+    .await;
 
-    let reqs = up.requests.lock().unwrap();
+    let reqs = up.requests.lock().unwrap().clone();
     assert_eq!(reqs.len(), 2);
     assert_eq!(reqs[1].body["model"], "claude-opus-5-5");
 
@@ -529,7 +644,9 @@ async fn sticky_routing_keeps_cheap_model_across_routine_turns() {
         confidence: 0.95,
     });
     let mut opts = DaemonOptions::new(env.paths.clone());
-    opts.settings_source = Arc::new(FixedSettings::new(routing_settings(format!("http://{up_addr}"))));
+    opts.settings = Arc::new(FixedSettings::new(routing_settings(format!(
+        "http://{up_addr}"
+    ))));
     opts.decider = decider.clone();
     let daemon = tkmd::daemon::Daemon::new(opts);
 
@@ -544,11 +661,25 @@ async fn sticky_routing_keeps_cheap_model_across_routine_turns() {
 
     // Turn 1: first_turn -> strong
     let t1 = messages_payload("claude-opus-5-5", "sys", "start", 0);
-    let _ = post_messages(&client, proxy.addr(), "sess-sticky", ("x-api-key", "sk-ant-test"), &t1).await;
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-sticky",
+        ("x-api-key", "sk-ant-test"),
+        &t1,
+    )
+    .await;
 
     // Turn 2: routine 0.95 -> downgraded to cheap
     let t2 = messages_payload("claude-opus-5-5", "sys", "run cargo fmt", 0);
-    let _ = post_messages(&client, proxy.addr(), "sess-sticky", ("x-api-key", "sk-ant-test"), &t2).await;
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-sticky",
+        ("x-api-key", "sk-ant-test"),
+        &t2,
+    )
+    .await;
 
     // Turn 3: borderline routine (0.75, below 0.85 initial threshold) -> sticky routing keeps cheap!
     decider.set_behavior(MockDecisionBehavior::Answer {
@@ -556,7 +687,14 @@ async fn sticky_routing_keeps_cheap_model_across_routine_turns() {
         confidence: 0.75,
     });
     let t3 = messages_payload("claude-opus-5-5", "sys", "run cargo check", 0);
-    let _ = post_messages(&client, proxy.addr(), "sess-sticky", ("x-api-key", "sk-ant-test"), &t3).await;
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-sticky",
+        ("x-api-key", "sk-ant-test"),
+        &t3,
+    )
+    .await;
 
     // Turn 4: complex -> switches back to strong
     decider.set_behavior(MockDecisionBehavior::Answer {
@@ -564,9 +702,16 @@ async fn sticky_routing_keeps_cheap_model_across_routine_turns() {
         confidence: 0.90,
     });
     let t4 = messages_payload("claude-opus-5-5", "sys", "redesign module boundaries", 0);
-    let _ = post_messages(&client, proxy.addr(), "sess-sticky", ("x-api-key", "sk-ant-test"), &t4).await;
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-sticky",
+        ("x-api-key", "sk-ant-test"),
+        &t4,
+    )
+    .await;
 
-    let reqs = up.requests.lock().unwrap();
+    let reqs = up.requests.lock().unwrap().clone();
     assert_eq!(reqs.len(), 4);
     assert_eq!(reqs[0].body["model"], "claude-opus-5-5");
     assert_eq!(reqs[1].body["model"], "claude-sonnet-5-5");
@@ -600,7 +745,7 @@ async fn live_feature_toggle_off_stops_routing() {
         confidence: 0.99,
     });
     let mut opts = DaemonOptions::new(env.paths.clone());
-    opts.settings_source = Arc::new(FileSettings::new(env.paths.clone(), Vec::new()));
+    opts.settings = Arc::new(FileSettings::new(env.paths.clone(), Vec::new()));
     opts.decider = decider;
     let daemon = tkmd::daemon::Daemon::new(opts);
 
@@ -616,8 +761,22 @@ async fn live_feature_toggle_off_stops_routing() {
     // Turn 1 -> strong, Turn 2 -> cheap
     let t1 = messages_payload("claude-opus-5-5", "sys", "start", 0);
     let t2 = messages_payload("claude-opus-5-5", "sys", "run fmt", 0);
-    let _ = post_messages(&client, proxy.addr(), "sess-live", ("x-api-key", "sk-ant-test"), &t1).await;
-    let _ = post_messages(&client, proxy.addr(), "sess-live", ("x-api-key", "sk-ant-test"), &t2).await;
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-live",
+        ("x-api-key", "sk-ant-test"),
+        &t1,
+    )
+    .await;
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-live",
+        ("x-api-key", "sk-ant-test"),
+        &t2,
+    )
+    .await;
 
     // Toggle features.model_routing = false live
     std::fs::write(
@@ -628,12 +787,94 @@ async fn live_feature_toggle_off_stops_routing() {
     )
     .unwrap();
 
-    let _ = post_messages(&client, proxy.addr(), "sess-live", ("x-api-key", "sk-ant-test"), &t2).await;
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-live",
+        ("x-api-key", "sk-ant-test"),
+        &t2,
+    )
+    .await;
 
-    let reqs = up.requests.lock().unwrap();
+    let reqs = up.requests.lock().unwrap().clone();
     assert_eq!(reqs.len(), 3);
     assert_eq!(reqs[1].body["model"], "claude-sonnet-5-5");
     assert_eq!(reqs[2].body["model"], "claude-opus-5-5");
 
     proxy.shutdown().await;
+}
+
+#[tokio::test]
+async fn sse_stream_extracts_usage_for_realized_cost_and_unknown_model_is_unchanged() {
+    let env = Env::new();
+    let (up_addr, up) = start_upstream().await;
+    *up.sse_mode.lock().unwrap() = true;
+    let decider = MockRouterDecider::new(MockDecisionBehavior::Answer {
+        choice: "routine",
+        confidence: 0.95,
+    });
+    let mut opts = DaemonOptions::new(env.paths.clone());
+    opts.settings = Arc::new(FixedSettings::new(routing_settings(format!(
+        "http://{up_addr}"
+    ))));
+    opts.decider = decider;
+    let daemon = tkmd::daemon::Daemon::new(opts);
+
+    let proxy = ProxyServer::start(
+        daemon,
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+        ProxyConfig::default(),
+    )
+    .await
+    .unwrap();
+    let client = reqwest::Client::new();
+
+    // Unknown model is never rewritten
+    let unknown = messages_payload("claude-unknown-99", "sys", "run fmt", 0);
+    let resp = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-sse",
+        ("x-api-key", "sk-ant-test"),
+        &unknown,
+    )
+    .await;
+    let _ = resp.bytes().await.unwrap();
+
+    // Turn 1 -> strong, Turn 2 -> downgraded via SSE
+    let t1 = messages_payload("claude-opus-5-5", "sys", "start", 0);
+    let t2 = messages_payload("claude-opus-5-5", "sys", "run fmt", 0);
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-sse",
+        ("x-api-key", "sk-ant-test"),
+        &t1,
+    )
+    .await
+    .bytes()
+    .await
+    .unwrap();
+    let _ = post_messages(
+        &client,
+        proxy.addr(),
+        "sess-sse",
+        ("x-api-key", "sk-ant-test"),
+        &t2,
+    )
+    .await
+    .bytes()
+    .await
+    .unwrap();
+
+    let reqs = up.requests.lock().unwrap().clone();
+    assert_eq!(reqs[0].body["model"], "claude-unknown-99");
+    assert_eq!(reqs[2].body["model"], "claude-sonnet-5-5");
+
+    proxy.shutdown().await;
+
+    let store = Store::open(&env.paths.db).unwrap();
+    let rows = store.list_routing_turns(10).unwrap();
+    let sse_row = rows.iter().find(|r| r.decision == "downgraded").unwrap();
+    assert!(sse_row.realized_cost_usd.is_some_and(|c| c > 0.0));
 }

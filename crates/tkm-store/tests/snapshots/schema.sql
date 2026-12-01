@@ -177,6 +177,20 @@ CREATE TABLE repos (
     delegated_runs INTEGER NOT NULL DEFAULT 0 -- delegated-run count
 );
 
+-- table routing_turns
+CREATE TABLE routing_turns (
+    id INTEGER PRIMARY KEY,
+    session_key TEXT NOT NULL,
+    host TEXT NOT NULL,
+    original_model TEXT NOT NULL,
+    routed_model TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    confidence REAL,
+    estimated_saving_usd REAL NOT NULL,
+    realized_cost_usd REAL,
+    routed_at INTEGER NOT NULL
+);
+
 -- table sessions
 CREATE TABLE sessions (
     id INTEGER PRIMARY KEY, -- local session identifier

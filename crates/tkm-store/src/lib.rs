@@ -32,6 +32,7 @@ mod migrations;
 mod model_probes;
 mod prune;
 mod queries;
+mod routing;
 mod sessions;
 mod skills;
 
@@ -43,6 +44,7 @@ pub use keepalive::{
 pub use mechanisms::{DenylistEntry, ENVELOPE_RING, FactRecord, FactState, ToolEvidence};
 pub use model_probes::FreeModelProbe;
 pub use queries::Repo;
+pub use routing::{RoutingTotals, RoutingTurnRecord};
 pub use sessions::{
     EventRecord, LedgerRecord, NewEvent, NewSession, SessionKey, SessionRecord, TurnRecord,
 };

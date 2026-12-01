@@ -286,7 +286,7 @@ async fn main() -> ExitCode {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
             let settings = proxy_daemon.global_settings();
-            let want = settings.proxy_active().then_some(settings.proxy_port);
+            let want = settings.proxy_needed().then_some(settings.proxy_port);
             if running.as_ref().map(|(p, _)| *p) != want {
                 if let Some((_, server)) = running.take() {
                     server.shutdown().await;

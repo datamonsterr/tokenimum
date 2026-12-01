@@ -637,6 +637,38 @@ fn build_registry() -> Vec<Key> {
             "0.5",
             "Maximum cumulative ping spend per idle period as a fraction of one avoided rewrite."
         ),
+        key!(
+            "routing.hosts",
+            Kind::List,
+            "[]",
+            "Harnesses opted in to per-turn model routing.",
+            restricted
+        ),
+        key!(
+            "routing.pairs",
+            Kind::List,
+            r#"["claude:claude-opus-5-5=claude-sonnet-5-5"]"#,
+            "Model downgrade pairs (<harness>:<strong_model>=<cheap_model> or <strong_model>=<cheap_model>).",
+            restricted
+        ),
+        key!(
+            "routing.min_confidence",
+            Kind::Float(0.0, 1.0),
+            "0.85",
+            "Minimum Clef confidence required to downgrade a routine turn."
+        ),
+        key!(
+            "routing.timeout_ms",
+            Kind::Int,
+            "300",
+            "Maximum time in milliseconds to wait for a routing decision before keeping the original model."
+        ),
+        key!(
+            "routing.always_strong",
+            Kind::List,
+            r#"["orchestrator", "conductor", "pr-reviewer", "planner", "reviewer", "plan_mode", "first_turn"]"#,
+            "Role and mode markers that never downgrade from the strong model."
+        ),
     ];
     for (enabled, level) in [
         ("hosts.claude.enabled", "hosts.claude.level"),

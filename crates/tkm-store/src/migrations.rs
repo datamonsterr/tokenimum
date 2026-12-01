@@ -405,3 +405,21 @@ CREATE TABLE IF NOT EXISTS keepalive_savings (
 );
 CREATE INDEX IF NOT EXISTS keepalive_savings_time ON keepalive_savings(realized_at);
 ";
+
+/// Model routing turn ledger (#42).
+pub(crate) const V013: &str = r"
+CREATE TABLE IF NOT EXISTS routing_turns (
+    id INTEGER PRIMARY KEY,
+    session_key TEXT NOT NULL,
+    host TEXT NOT NULL,
+    original_model TEXT NOT NULL,
+    routed_model TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    confidence REAL,
+    estimated_saving_usd REAL NOT NULL,
+    realized_cost_usd REAL,
+    routed_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS routing_turns_time ON routing_turns(routed_at);
+CREATE INDEX IF NOT EXISTS routing_turns_session ON routing_turns(session_key);
+";

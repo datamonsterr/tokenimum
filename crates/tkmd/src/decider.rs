@@ -268,6 +268,7 @@ impl StoreLedger {
                 "fact_filter" => tkm_decide::cache::Purpose::FactFilter,
                 "fact_contradiction" => tkm_decide::cache::Purpose::FactContradiction,
                 "redirect" => tkm_decide::cache::Purpose::Redirect,
+                "model_routing" => tkm_decide::cache::Purpose::ModelRouting,
                 _ => continue,
             };
             self.inner.record(DecisionRow {

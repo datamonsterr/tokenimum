@@ -120,6 +120,7 @@ fn schema_snapshot_includes_all_tables() {
             "keepalive_sessions",
             "ledger",
             "repos",
+            "routing_turns",
             "sessions",
             "shadow_judgments",
             "skill_evidence",
