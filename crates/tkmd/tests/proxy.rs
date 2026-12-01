@@ -288,10 +288,9 @@ async fn bearer_request_is_refused_and_never_pinged() {
         .expect("refused session recorded");
     assert_eq!(refused.status, "refused");
     assert!(
-        refused
-            .reason
-            .as_deref()
-            .is_some_and(|r| r.contains("subscription login detected: run `tkm proxy disable claude`")),
+        refused.reason.as_deref().is_some_and(
+            |r| r.contains("subscription login detected: run `tkm proxy disable claude`")
+        ),
         "{:?}",
         refused.reason
     );

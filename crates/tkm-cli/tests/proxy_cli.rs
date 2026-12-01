@@ -23,7 +23,10 @@ fn proxy_enable_disable_and_uninstall_round_trip() {
     .unwrap();
 
     // Enable proxy for claude (with ANTHROPIC_API_KEY in env)
-    let enable_out = s.run_with_env(&["proxy", "enable", "claude"], &[("ANTHROPIC_API_KEY", "sk-ant-test")]);
+    let enable_out = s.run_with_env(
+        &["proxy", "enable", "claude"],
+        &[("ANTHROPIC_API_KEY", "sk-ant-test")],
+    );
     assert!(enable_out.status.success(), "{enable_out:?}");
     let stdout = String::from_utf8_lossy(&enable_out.stdout);
     let stderr = String::from_utf8_lossy(&enable_out.stderr);
@@ -62,7 +65,10 @@ fn proxy_enable_disable_and_uninstall_round_trip() {
     );
 
     // Re-enable and then run `tkm uninstall` to verify manifest reversal
-    let reenable_out = s.run_with_env(&["proxy", "enable", "claude"], &[("ANTHROPIC_API_KEY", "sk-ant-test")]);
+    let reenable_out = s.run_with_env(
+        &["proxy", "enable", "claude"],
+        &[("ANTHROPIC_API_KEY", "sk-ant-test")],
+    );
     assert!(reenable_out.status.success(), "{reenable_out:?}");
     let uninstall_out = s.run(&["uninstall", "--host", "claude"]);
     assert!(uninstall_out.status.success(), "{uninstall_out:?}");
@@ -104,7 +110,11 @@ fn proxy_enable_refuses_without_api_key_and_allows_each_api_key_form() {
     assert!(s.run(&["proxy", "disable", "claude"]).status.success());
 
     // 3. apiKeyHelper in settings.json -> allowed
-    std::fs::write(&settings_path, r#"{"apiKeyHelper": "/bin/echo sk-ant-helper"}"#).unwrap();
+    std::fs::write(
+        &settings_path,
+        r#"{"apiKeyHelper": "/bin/echo sk-ant-helper"}"#,
+    )
+    .unwrap();
     let ok_helper = s.run(&["proxy", "enable", "claude"]);
     assert!(ok_helper.status.success(), "{ok_helper:?}");
     assert!(s.run(&["proxy", "disable", "claude"]).status.success());
