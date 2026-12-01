@@ -43,6 +43,8 @@ pub enum Command {
     Config(ConfigArgs),
     /// Inspect and toggle tokenimum features.
     Features(FeaturesArgs),
+    /// Manage the local cache keep-alive proxy and per-harness opt-in.
+    Proxy(ProxyArgs),
     /// Show decision models, availability, and calibration.
     Models(ModelsArgs),
     /// Fit decision thresholds using labelled decisions.
@@ -113,6 +115,49 @@ pub struct StatusArgs {
 /// Terminal monitor options.
 #[derive(Debug, Default, Args)]
 pub struct TopArgs {}
+
+/// Local proxy management options.
+#[derive(Debug, Args)]
+pub struct ProxyArgs {
+    /// Proxy subcommand to run.
+    #[command(subcommand)]
+    pub command: ProxyCommand,
+}
+
+/// Supported proxy subcommands.
+#[derive(Debug, Subcommand)]
+pub enum ProxyCommand {
+    /// Opt a harness into the local tkmd pass-through proxy.
+    Enable {
+        /// Harness name (currently `claude`).
+        #[arg(value_name = "HOST", value_parser = |s: &str| if s == "claude-code" { Ok(Host::Claude) } else { s.parse::<Host>() })]
+        host: Host,
+        /// Explicit harness home directory (defaults to `~/.claude`).
+        #[arg(long, value_name = "DIR")]
+        home: Option<PathBuf>,
+        /// Show planned changes without writing files.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove a harness's proxy opt-in and revert its environment override.
+    Disable {
+        /// Harness name (currently `claude`).
+        #[arg(value_name = "HOST", value_parser = |s: &str| if s == "claude-code" { Ok(Host::Claude) } else { s.parse::<Host>() })]
+        host: Host,
+        /// Explicit harness home directory (defaults to `~/.claude`).
+        #[arg(long, value_name = "DIR")]
+        home: Option<PathBuf>,
+        /// Show planned changes without writing files.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Show proxy configuration and per-session keep-alive state.
+    Status {
+        /// Emit the report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
 
 /// Local web dashboard options.
 #[derive(Debug, Default, Args)]

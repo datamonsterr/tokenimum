@@ -15,6 +15,7 @@ pub mod features;
 pub mod init;
 pub mod init_integrations;
 pub mod models;
+pub mod proxy;
 pub mod prune;
 pub mod replay;
 pub mod run;
@@ -42,6 +43,7 @@ pub fn dispatch(ctx: &mut Ctx<'_>, command: &Command) -> Result<ExitCode, CliErr
         Command::Skills(args) => skills::run(ctx, args),
         Command::Config(args) => config::run(ctx, args),
         Command::Features(args) => features::run(ctx, args),
+        Command::Proxy(args) => proxy::run(ctx, args),
         Command::Models(args) => models::run(ctx, args),
         Command::Calibrate(args) => calibrate::run(ctx, args),
         Command::Replay(args) => replay::run(ctx, args),

@@ -37,6 +37,7 @@ pub mod logging;
 pub mod maintenance;
 pub mod monitor;
 pub mod persist;
+pub mod proxy;
 pub mod registry;
 pub mod server;
 pub mod service;

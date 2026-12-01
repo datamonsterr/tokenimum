@@ -131,6 +131,7 @@ fn remove(
     // Service recovery rows have already reversed all host effects, even if the home is gone.
     if !metadata.adapter
         && !metadata.skill
+        && !metadata.proxy
         && metadata.instructions_repos.is_empty()
         && metadata.service.is_some()
     {
@@ -145,6 +146,18 @@ fn remove(
     let mut reversible = false;
     // Verify every adapter target before changing any part of this home. An edited shim
     // prevents removal of its skill and retains the complete record for recovery.
+    if metadata.proxy && record.host == tkm_proto::Host::Claude {
+        let report = tkm_hosts::claude::disable_proxy(&record.agent_home, true)
+            .map_err(state::adapter_error)?;
+        reversible |= !report.changed_files.is_empty();
+        for path in report.changed_files {
+            writeln!(ctx.stdout, "  revert proxy: {}", path.display())?;
+        }
+    }
+    if metadata.proxy && record.host == tkm_proto::Host::Claude {
+        tkm_hosts::claude::disable_proxy(&record.agent_home, false)
+            .map_err(state::adapter_error)?;
+    }
     if metadata.adapter {
         let report = registry
             .get(record.host)
@@ -213,6 +226,10 @@ fn remove(
     }
     if dry_run {
         return Ok(());
+    }
+    if metadata.proxy && record.host == tkm_proto::Host::Claude {
+        tkm_hosts::claude::disable_proxy(&record.agent_home, false)
+            .map_err(state::adapter_error)?;
     }
     if metadata.adapter {
         registry

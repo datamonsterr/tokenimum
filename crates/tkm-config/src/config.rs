@@ -600,6 +600,43 @@ fn build_registry() -> Vec<Key> {
             "127.0.0.1:7878",
             "Web dashboard bind address."
         ),
+        key!(
+            "proxy.port",
+            Kind::Int,
+            "7879",
+            "Local HTTP pass-through proxy port (127.0.0.1)."
+        ),
+        key!(
+            "proxy.anthropic.upstream",
+            Kind::String,
+            "https://api.anthropic.com",
+            "Upstream Anthropic API base URL."
+        ),
+        key!(
+            "keepalive.hosts",
+            Kind::List,
+            "[]",
+            "Harnesses opted in to cache keep-alive.",
+            restricted
+        ),
+        key!(
+            "keepalive.idle_limit",
+            Kind::String,
+            "3h",
+            "Maximum idle duration to keep prompt caches warm."
+        ),
+        key!(
+            "keepalive.margin",
+            Kind::String,
+            "30s",
+            "Lead time before cache TTL expiry to send a keep-alive ping."
+        ),
+        key!(
+            "keepalive.max_spend_ratio",
+            Kind::Float(0.0, 1.0),
+            "0.5",
+            "Maximum cumulative ping spend per idle period as a fraction of one avoided rewrite."
+        ),
     ];
     for (enabled, level) in [
         ("hosts.claude.enabled", "hosts.claude.level"),

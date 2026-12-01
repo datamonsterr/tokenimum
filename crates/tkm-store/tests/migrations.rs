@@ -115,6 +115,9 @@ fn schema_snapshot_includes_all_tables() {
             "host_event_probes",
             "host_health",
             "installs",
+            "keepalive_pings",
+            "keepalive_savings",
+            "keepalive_sessions",
             "ledger",
             "repos",
             "sessions",
@@ -157,7 +160,8 @@ fn upgrade_drops_empty_skill_evidence_and_prices_zero_token_ledger_rows() {
     let conn = Connection::open(&path).unwrap();
     conn.pragma_update(None, "user_version", 10).unwrap();
     conn.execute_batch(
-        "INSERT INTO repos VALUES ('r','r',1,1,0);
+        "ALTER TABLE sessions DROP COLUMN context_tokens;
+         INSERT INTO repos VALUES ('r','r',1,1,0);
          INSERT INTO sessions VALUES (1,'claude','/h','s1','r','/c',1,2,'folded',0,'hooks');
          INSERT INTO sessions VALUES (2,'claude','/h','s2','r','/c',1,2,'folded',0,'hooks');
          INSERT INTO skill_evidence_sessions VALUES (1);

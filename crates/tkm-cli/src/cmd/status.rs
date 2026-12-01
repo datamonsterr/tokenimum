@@ -25,6 +25,23 @@ struct StatusReport {
     preset: String,
     adapters: Vec<AdapterReport>,
     repositories: Vec<RepoReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keepalive: Option<KeepaliveReport>,
+}
+#[derive(Serialize)]
+struct KeepaliveReport {
+    pings: u64,
+    gross_cost_usd: f64,
+    unknown_cost_pings: u64,
+    realized_saving_usd: f64,
+    net_saving_usd: f64,
+    refused_sessions: Vec<RefusedKeepaliveSession>,
+}
+#[derive(Serialize)]
+struct RefusedKeepaliveSession {
+    session_key: String,
+    login_kind: String,
+    reason: String,
 }
 #[derive(Serialize)]
 struct DaemonReport {
@@ -274,11 +291,39 @@ pub fn run_at(ctx: &mut Ctx<'_>, args: &StatusArgs, now_ms: i64) -> Result<ExitC
         report.config_source = source;
         repositories.push(report);
     }
+    let keepalive = if config.get_bool("features.cache_keepalive") == Some(true) {
+        let totals = store
+            .keepalive_totals()
+            .map_err(|e| report::store_error(ctx, e))?;
+        let sessions = store
+            .list_keepalive_sessions()
+            .map_err(|e| report::store_error(ctx, e))?;
+        let refused_sessions = sessions
+            .into_iter()
+            .filter(|s| s.status == "refused")
+            .map(|s| RefusedKeepaliveSession {
+                session_key: s.session_key,
+                login_kind: s.login_kind,
+                reason: s.reason.unwrap_or_else(|| "refused".to_owned()),
+            })
+            .collect();
+        Some(KeepaliveReport {
+            pings: totals.pings,
+            gross_cost_usd: totals.gross_cost_usd,
+            unknown_cost_pings: totals.unknown_cost_pings,
+            realized_saving_usd: totals.realized_saving_usd,
+            net_saving_usd: totals.net_saving_usd,
+            refused_sessions,
+        })
+    } else {
+        None
+    };
     let report = StatusReport {
         daemon,
         preset: config.get_str("preset").unwrap_or("balanced").into(),
         adapters,
         repositories,
+        keepalive,
     };
     let output = if args.json {
         serde_json::to_string_pretty(&report).map_err(report::json_error)? + "\n"
@@ -625,6 +670,22 @@ fn render(report: &StatusReport) -> String {
             &adapters
         }
     );
+    if let Some(ka) = &report.keepalive {
+        let _ = writeln!(
+            text,
+            "Keep-alive: {} pings, ${:.4} gross cost, ${:.4} realized savings, ${:.4} net",
+            ka.pings, ka.gross_cost_usd, ka.realized_saving_usd, ka.net_saving_usd
+        );
+        for refused in &ka.refused_sessions {
+            let _ = writeln!(
+                text,
+                "  Refused {}: {} ({})",
+                report::line(&refused.session_key),
+                report::line(&refused.login_kind),
+                report::line(&refused.reason)
+            );
+        }
+    }
     for repo in &report.repositories {
         let _ = writeln!(text, "Repository: {}", report::line(&repo.repo_key));
         if let Some(source) = repo.config_source {
@@ -784,6 +845,7 @@ mod tests {
             },
             preset: "balanced".into(),
             adapters,
+            keepalive: None,
             repositories: vec![RepoReport {
                 repo_key: "r".into(),
                 config_source: None,
