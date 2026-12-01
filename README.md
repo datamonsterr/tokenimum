@@ -317,6 +317,7 @@ When enabled (`tkm features on context_budget`), `tkmd` tracks each session's la
 | `features.context_budget` | `false` | Enable per-session context budget tracking and steering (live toggleable). |
 | `context_budget.threshold_tokens` | `100000` | Context token threshold before writing a state file and steering compaction. |
 | `context_budget.hysteresis_tokens` | `20000` | Token drop below threshold required to re-arm crossing detection. |
+| `context_budget.prepare_ratio` | `0.85` | Fraction of `threshold_tokens` at which hosts with native auto-compaction steer preparation. |
 
 For model-assisted decisions, run interactive setup and choose a key source, then select
 `balanced`. Setup can read `OPENROUTER_API_KEY`, reuse a key file, or accept hidden key entry.
