@@ -33,6 +33,7 @@ async fn openrouter_fault(
     let env = Env::new();
     let (url, hits) = fake_openrouter(status, body.to_owned(), delay).await;
     let config = DecideConfig {
+        backend: tkm_decide::config::DecideProvider::OpenRouter,
         chain: vec![ChainModel {
             slug: "typesafe/jev-1.14-20261014".into(),
             free_probe: false,

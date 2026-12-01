@@ -17,7 +17,7 @@ use tkm_decide::{
         CodeOnlyReason, DecideRequest, DecisionClient, HttpReply, NoDecisionReason, Outcome,
         Transport, TransportError,
     },
-    config::{ChainModel, DecideConfig},
+    config::{ChainModel, DecideConfig, DecideProvider},
     key::{ApiKey, load_key},
 };
 const GOOD: &str = include_str!("fixtures/api-response-doc.json");
@@ -109,6 +109,7 @@ impl Clock for ManualClock {
 type Client = DecisionClient<FakeTransport, Arc<ManualClock>, Arc<InMemoryLedger>>;
 fn config() -> DecideConfig {
     DecideConfig {
+        backend: DecideProvider::OpenRouter,
         chain: ["first-20261029", "second-20261029"]
             .into_iter()
             .map(|slug| ChainModel {
@@ -656,7 +657,7 @@ async fn agreement_prefers_jev_over_the_fallback_and_charges_both_costs() {
     assert_eq!(
         fake.models(),
         [
-            "inception/mercury-decide-20260930",
+            "perplexity/pplx-decider-flash-v1.2-20261016",
             "typesafe/jev-1.14-20261014"
         ]
     );

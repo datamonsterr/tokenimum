@@ -144,7 +144,7 @@ fn record_bench_uses_mock_transport_and_marks_recorded_cache() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}/decisions", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
-        for stream in listener.incoming().take(300) {
+        for stream in listener.incoming().take(200) {
             let mut stream = stream.unwrap();
             let mut data = Vec::new();
             let mut buffer = [0; 4096];

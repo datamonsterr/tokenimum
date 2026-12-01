@@ -101,6 +101,7 @@ async fn judge_against(
 ) -> usize {
     let (url, hits) = fake_openrouter(status, body.to_owned(), delay).await;
     let config = DecideConfig {
+        backend: tkm_decide::config::DecideProvider::OpenRouter,
         chain: vec![ChainModel {
             slug: "typesafe/jev-1.14-20261014".into(),
             free_probe: false,
@@ -183,6 +184,7 @@ async fn openrouter_success_through_the_real_client_is_recorded() {
     let env = Env::new();
     let (url, _hits) = fake_openrouter(200, decision_body(), Duration::ZERO).await;
     let config = DecideConfig {
+        backend: tkm_decide::config::DecideProvider::OpenRouter,
         chain: vec![ChainModel {
             slug: "typesafe/jev-1.14-20261014".into(),
             free_probe: false,

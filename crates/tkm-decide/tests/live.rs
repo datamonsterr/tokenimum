@@ -50,13 +50,8 @@ async fn probe(model: &str) {
 }
 #[tokio::test]
 #[ignore = "live: TKM_LIVE=1"]
-async fn live_mercury_free() {
-    probe("inception/mercury-decide:free").await;
-}
-#[tokio::test]
-#[ignore = "live: TKM_LIVE=1"]
-async fn live_mercury_dated() {
-    probe("inception/mercury-decide-20260930").await;
+async fn live_pplx_flash_free() {
+    probe("perplexity/pplx-decider-flash-v1.3:free").await;
 }
 #[tokio::test]
 #[ignore = "live: TKM_LIVE=1"]
@@ -67,4 +62,63 @@ async fn live_pplx_dated() {
 #[ignore = "live: TKM_LIVE=1"]
 async fn live_jev_dated() {
     probe("typesafe/jev-1.14-20261014").await;
+}
+
+async fn probe_cloudflare(model: &str) {
+    if std::env::var("TKM_LIVE").ok().as_deref() != Some("1") {
+        return;
+    }
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    let key_file = tkm_decide::key::default_cloudflare_key_file(&home);
+    let Ok(creds) = tkm_decide::key::load_cloudflare_credentials(
+        std::env::var("CLOUDFLARE_ACCOUNT_ID").ok(),
+        std::env::var("CLOUDFLARE_API_TOKEN").ok(),
+        &key_file,
+    ) else {
+        return;
+    };
+    let request = tkm_decide::api::CloudflareRequest {
+        model: tkm_decide::api::cloudflare_model_selector(model).into(),
+        state: serde_json::json!("Synthetic probe: a green circle."),
+        questions: BTreeMap::from([(
+            "green".into(),
+            Question::Noul {
+                instructions: "Is the described circle green?".into(),
+                criteria: None,
+            },
+        )]),
+    };
+    let transport = HttpTransport::cloudflare(creds.account_id).unwrap();
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        transport.post_model_decision(
+            &creds.token,
+            model,
+            serde_json::to_string(&request).unwrap(),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        reply.status, 200,
+        "live Cloudflare model {model} returned status {}",
+        reply.status
+    );
+    let response = tkm_decide::api::parse_cloudflare_response(&reply.body, model).unwrap();
+    api::validate(&request.questions, &response).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "live: TKM_LIVE=1"]
+async fn live_cloudflare_clef_flash() {
+    probe_cloudflare("@cf/cloudflare/clef-flash").await;
+}
+
+#[tokio::test]
+#[ignore = "live: TKM_LIVE=1"]
+async fn live_cloudflare_clef() {
+    probe_cloudflare("@cf/cloudflare/clef").await;
 }

@@ -1,0 +1,27 @@
+# ADR 0055: Cloudflare Workers AI System One decision provider
+
+Date: 2026-12-02. Status: accepted (issue #39).
+
+## Context
+
+`tkm-decide` previously targeted only the OpenRouter Decisions API (`https://openrouter.ai/api/alpha/decisions`) with a default chain led by `inception/mercury-decide:free` and `inception/mercury-decide-20260930`. Those Mercury slugs were removed upstream and now return HTTP 404. Meanwhile, Cloudflare Workers AI provides hosted System One decision models (`@cf/cloudflare/clef-flash` 9B and `@cf/cloudflare/clef` 27B) with zero data retention, fast latency, and a 10,000-neuron/day free allocation, plus `@cf/cloudflare/clairic` for typed extraction.
+
+## Decision
+
+1. **Provider abstraction (`decide.provider`).** `tkm-decide` supports `decide.provider = "cloudflare" | "openrouter"`, with `"cloudflare"` as the default. Both providers share the same `DecisionClient`, `Transport` trait, `DecisionCache`, `Budget` spend caps, `SpendLedger`, `Redactor`, and `CalibrationStore`.
+2. **Clef-flash → Clef escalation.** Under `cloudflare`, requests first call `decide.cloudflare.flash_model` (default `@cf/cloudflare/clef-flash`, $0.038/M input tokens). When the batch's minimum confidence is below `decide.cloudflare.escalate_below` — or when `clef-flash` fails with a retryable error — the client escalates to `decide.cloudflare.model` (default `@cf/cloudflare/clef`, $0.240/M input tokens). Both attempts are recorded in the spend ledger and gated by the daily and session spend caps.
+3. **Conservative escalation gate (`0.70`).** `decide.cloudflare.escalate_below` defaults to `0.70`. For `choice` and `score` questions, this uses the returned `confidence` field directly. For `noul` questions (which return only a probability `p` in `[0, 1]` and no separate confidence field), confidence is computed as `|2p - 1|`. A gate of `0.70` corresponds to `noul` probabilities in `(0.15, 0.85)`, escalating uncertain judgments near the `t_stuck = 0.85` and `t_progress = 0.30` calibration boundaries to the 27B model while keeping confident judgments (`p >= 0.85` or `p <= 0.15`) on the fast, low-cost 9B model.
+4. **Credentials & redaction.** Cloudflare credentials (`CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`) are read from environment variables first, falling back independently to `~/.config/tokenimum/cloudflare.env` (configurable via `decide.cloudflare.key_file`, restricted from repository config layers, mode `0600` enforced on Unix). Missing credentials degrade cleanly to `CodeOnly(NoKey)` without crashing. Tokens are wrapped in `ApiKey` and redacted in all `Debug` output and error messages.
+5. **Clairic.** Fact extraction in `tkm-core::facts::extract` is purely deterministic today (five code-only detectors ported from TokenEconomizer `envfacts.py`); model calls in `tkmd::fold` are `noul` filter/contradiction checks (`fact_filter`, `fact_contradiction`). Per scope, no new LLM extraction pipeline is invented; `decide.cloudflare.clairic_model` (default `@cf/cloudflare/clairic`) is exposed in configuration for future extraction use.
+6. **OpenRouter fallback chain (#11).** When `decide.provider = "openrouter"`, the dead `inception/mercury-decide*` slugs are removed from the default chain and replaced with live slugs verified against `/api/v1/models?output_modalities=decisions`: `perplexity/pplx-decider-flash-v1.3:free` (probe-only), `perplexity/pplx-decider-flash-v1.2-20261016`, and `typesafe/jev-1.14-20261014`.
+7. **Offline & feature gating.** The `offline` preset (`decide.enabled = false`, `facts.evidence = "code"`) and `decide.enabled` toggle continue to gate all network decision calls.
+
+## Privacy
+
+- Only redacted, bounded (`<= 16 KiB`) digests built by `tkm-decide::digest` and `tkm-decide::redact` leave the machine. Raw session logs, `.env` contents, secret patterns, and paths outside the repository are stripped before any request is sent.
+- Cloudflare Workers AI Clef and Clairic models operate with Zero Data Retention (documented on the model pages).
+
+## Consequences
+
+- New users using model-assisted decisions configure `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in `~/.config/tokenimum/cloudflare.env` (or environment variables), or select `decide.provider = "openrouter"` to continue using `OPENROUTER_API_KEY`.
+- Workers AI responses omit `usage.cost`, so `tkm-decide::pricing::cloudflare_cost_usd` computes per-call USD cost from `input_tokens` and documented Workers AI rates (neurons → USD) for ledger and budget enforcement.

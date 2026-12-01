@@ -47,7 +47,7 @@ impl ShadowFixture {
         fs::write(
             &init.paths.global_config,
             format!(
-                "preset = \"observe\"\n[decide]\napi_key_path = {}\nchain = [\"{MODEL}\"]\n",
+                "preset = \"observe\"\n[decide]\nprovider = \"openrouter\"\napi_key_path = {}\nchain = [\"{MODEL}\"]\n",
                 serde_json::to_string(key.to_str().unwrap()).unwrap()
             ),
         )

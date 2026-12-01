@@ -24,16 +24,29 @@ pub fn run(ctx: &mut Ctx<'_>, args: &ModelsArgs) -> Result<ExitCode, CliError> {
     let settings = tkmd::settings::Settings::from_config(&config);
     let db = daemon::open_db(&ctx.paths)?;
     let mut statement = db.prepare("SELECT purpose, sample_count FROM calibration WHERE model_version = ?1 ORDER BY purpose").map_err(db_error)?;
-    for model in &settings.decide.chain {
+    let models: Vec<String> = match settings.decide.backend {
+        tkm_decide::config::DecideProvider::Cloudflare => vec![
+            settings.decide.cloudflare.flash_model.clone(),
+            settings.decide.cloudflare.model.clone(),
+            settings.decide.cloudflare.clairic_model.clone(),
+        ],
+        tkm_decide::config::DecideProvider::OpenRouter => settings
+            .decide
+            .chain
+            .iter()
+            .map(|m| m.slug.clone())
+            .collect(),
+    };
+    for model in &models {
         let rows = statement
-            .query_map([&model.slug], |row| {
+            .query_map([model], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
             })
             .map_err(db_error)?;
         let calibrations = rows
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_error)?;
-        write!(ctx.stdout, "{}: availability unknown", model.slug)?;
+        write!(ctx.stdout, "{model}: availability unknown")?;
         if calibrations.is_empty() {
             writeln!(ctx.stdout, "; uncalibrated")?;
         } else {

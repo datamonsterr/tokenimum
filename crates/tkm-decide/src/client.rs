@@ -1,10 +1,14 @@
 //! Fail-open, budgeted Decisions client and injectable HTTP transport.
 use crate::{
-    api::{self, Answer, DecisionsRequest, DecisionsResponse, Question, Usage},
+    api::{
+        self, Answer, CloudflareParseError, CloudflareRequest, DecisionsRequest, DecisionsResponse,
+        Question, Usage, cloudflare_model_id, cloudflare_model_selector, decision_confidence,
+        parse_cloudflare_response,
+    },
     budget::{Budget, BudgetVerdict, DecisionRow, SpendLedger},
     cache::{DecisionCache, Purpose},
     chain::{Clock, ModelChain, is_non_retryable},
-    config::DecideConfig,
+    config::{DecideConfig, DecideProvider},
     key::ApiKey,
 };
 use std::{collections::BTreeMap, future::Future, sync::Arc, time::Duration};
@@ -40,12 +44,28 @@ pub trait Transport: Send + Sync {
         key: &ApiKey,
         body: String,
     ) -> impl Future<Output = Result<HttpReply, TransportError>> + Send;
+
+    /// Post a request body for a specific model (used by providers whose URL includes the model).
+    ///
+    /// # Errors
+    /// Returns a safe transport category on delivery or body-read failure.
+    fn post_model_decision(
+        &self,
+        key: &ApiKey,
+        _model: &str,
+        body: String,
+    ) -> impl Future<Output = Result<HttpReply, TransportError>> + Send {
+        self.post_decision(key, body)
+    }
 }
 const DEFAULT_ENDPOINT: &str = "https://openrouter.ai/api/alpha/decisions";
-/// Production `reqwest` transport to the fixed `OpenRouter` endpoint.
+const DEFAULT_CLOUDFLARE_ENDPOINT: &str =
+    "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}";
+/// Production `reqwest` transport to `OpenRouter` or Cloudflare Workers AI.
 pub struct HttpTransport {
     client: reqwest::Client,
     url: String,
+    account_id: Option<String>,
 }
 impl HttpTransport {
     /// Construct the reusable HTTP client without panicking on setup failures.
@@ -68,15 +88,62 @@ impl HttpTransport {
             .map(|client| Self {
                 client,
                 url: endpoint.to_owned(),
+                account_id: None,
             })
             .map_err(|_| TransportError::Initialization)
+    }
+
+    /// Construct a Cloudflare Workers AI transport for `account_id`.
+    ///
+    /// # Errors
+    /// Returns `TransportError::Initialization` when client setup fails.
+    pub fn cloudflare(account_id: String) -> Result<Self, TransportError> {
+        Self::cloudflare_with_endpoint(account_id, DEFAULT_CLOUDFLARE_ENDPOINT)
+    }
+
+    /// Construct a Cloudflare Workers AI transport with a custom endpoint template.
+    ///
+    /// # Errors
+    /// Returns `TransportError::Initialization` when client setup fails.
+    pub fn cloudflare_with_endpoint(
+        account_id: String,
+        endpoint: &str,
+    ) -> Result<Self, TransportError> {
+        reqwest::Client::builder()
+            .build()
+            .map(|client| Self {
+                client,
+                url: endpoint.to_owned(),
+                account_id: Some(account_id),
+            })
+            .map_err(|_| TransportError::Initialization)
+    }
+
+    fn url_for(&self, model: &str) -> String {
+        match &self.account_id {
+            Some(account_id) => self
+                .url
+                .replace("{account_id}", account_id)
+                .replace("{model}", &cloudflare_model_id(model)),
+            None => self.url.clone(),
+        }
     }
 }
 impl Transport for HttpTransport {
     async fn post_decision(&self, key: &ApiKey, body: String) -> Result<HttpReply, TransportError> {
+        self.post_model_decision(key, "", body).await
+    }
+
+    async fn post_model_decision(
+        &self,
+        key: &ApiKey,
+        model: &str,
+        body: String,
+    ) -> Result<HttpReply, TransportError> {
+        let url = self.url_for(model);
         let reply = self
             .client
-            .post(&self.url)
+            .post(&url)
             .bearer_auth(key.expose_secret())
             .header("Content-Type", "application/json")
             .body(body)
@@ -198,14 +265,51 @@ impl<T: Transport, C: Clock, L: SpendLedger> DecisionClient<T, C, L> {
         if let Some(outcome) = self.gate(&req) {
             return outcome;
         }
+        match self.config.backend {
+            DecideProvider::Cloudflare => self.decide_cloudflare(&req).await,
+            DecideProvider::OpenRouter => self.decide_openrouter(&req).await,
+        }
+    }
+    async fn decide_cloudflare(&self, req: &DecideRequest) -> Outcome {
+        let flash = &self.config.cloudflare.flash_model;
+        let full = &self.config.cloudflare.model;
+        if let Some(cached) = self.cached(full, req) {
+            return cached;
+        }
+        if let Some(cached) = self.cached(flash, req) {
+            if let Outcome::Decision(ref decision) = cached
+                && full != flash
+                && decision_confidence(&decision.answers)
+                    .is_some_and(|c| c < self.config.cloudflare.escalate_below)
+            {
+                return self.attempt(full, req).await;
+            }
+            return cached;
+        }
+        let outcome = self.attempt(flash, req).await;
+        match &outcome {
+            Outcome::Decision(decision)
+                if full != flash
+                    && decision_confidence(&decision.answers)
+                        .is_some_and(|c| c < self.config.cloudflare.escalate_below) =>
+            {
+                self.attempt(full, req).await
+            }
+            Outcome::NoDecision(NoDecisionReason::AllFailed) if full != flash => {
+                self.attempt(full, req).await
+            }
+            _ => outcome,
+        }
+    }
+    async fn decide_openrouter(&self, req: &DecideRequest) -> Outcome {
         let models = self.chain.active_models();
         for model in &models {
-            if let Some(cached) = self.cached(model, &req) {
+            if let Some(cached) = self.cached(model, req) {
                 return cached;
             }
         }
         for model in &models {
-            let outcome = self.attempt(model, &req).await;
+            let outcome = self.attempt(model, req).await;
             if !matches!(outcome, Outcome::NoDecision(NoDecisionReason::AllFailed)) {
                 return outcome;
             }
@@ -277,7 +381,13 @@ impl<T: Transport, C: Clock, L: SpendLedger> DecisionClient<T, C, L> {
     /// Available model slugs in the current effective order.
     #[must_use]
     pub fn active_models(&self) -> Vec<String> {
-        self.chain.active_models()
+        match self.config.backend {
+            DecideProvider::Cloudflare => vec![
+                self.config.cloudflare.flash_model.clone(),
+                self.config.cloudflare.model.clone(),
+            ],
+            DecideProvider::OpenRouter => self.chain.active_models(),
+        }
     }
 
     /// Configured free slots, including ones that have not answered yet.
@@ -355,18 +465,30 @@ impl<T: Transport, C: Clock, L: SpendLedger> DecisionClient<T, C, L> {
         req: &DecideRequest,
         key: &ApiKey,
     ) -> Result<HttpReply, Failure> {
-        let request = DecisionsRequest {
-            model: model.into(),
-            state: serde_json::Value::String(req.state.clone()),
-            questions: req.questions.clone(),
-            provider: Some(self.config.provider.clone()),
-            session_id: Some(req.session_id.clone()),
-            user: None,
+        let body = match self.config.backend {
+            DecideProvider::Cloudflare => {
+                let request = CloudflareRequest {
+                    model: cloudflare_model_selector(model).into(),
+                    state: serde_json::Value::String(req.state.clone()),
+                    questions: req.questions.clone(),
+                };
+                serde_json::to_string(&request).map_err(|_| Failure::Serialization)?
+            }
+            DecideProvider::OpenRouter => {
+                let request = DecisionsRequest {
+                    model: model.into(),
+                    state: serde_json::Value::String(req.state.clone()),
+                    questions: req.questions.clone(),
+                    provider: Some(self.config.provider.clone()),
+                    session_id: Some(req.session_id.clone()),
+                    user: None,
+                };
+                serde_json::to_string(&request).map_err(|_| Failure::Serialization)?
+            }
         };
-        let body = serde_json::to_string(&request).map_err(|_| Failure::Serialization)?;
         match tokio::time::timeout(
             Duration::from_millis(self.config.timeout_ms),
-            self.transport.post_decision(key, body),
+            self.transport.post_model_decision(key, model, body),
         )
         .await
         {
@@ -393,8 +515,22 @@ impl<T: Transport, C: Clock, L: SpendLedger> DecisionClient<T, C, L> {
         if !(200..300).contains(&reply.status) {
             return self.failed(model, req, None, latency_ms, Failure::Http(reply.status));
         }
-        let Ok(response) = serde_json::from_str::<DecisionsResponse>(&reply.body) else {
-            return self.failed(model, req, None, latency_ms, Failure::Unparsable);
+        let response = match self.config.backend {
+            DecideProvider::Cloudflare => match parse_cloudflare_response(&reply.body, model) {
+                Ok(response) => response,
+                Err(CloudflareParseError::EnvelopeHttp(status)) => {
+                    return self.failed(model, req, None, latency_ms, Failure::Http(status));
+                }
+                Err(CloudflareParseError::Unparsable) => {
+                    return self.failed(model, req, None, latency_ms, Failure::Unparsable);
+                }
+            },
+            DecideProvider::OpenRouter => {
+                let Ok(response) = serde_json::from_str::<DecisionsResponse>(&reply.body) else {
+                    return self.failed(model, req, None, latency_ms, Failure::Unparsable);
+                };
+                response
+            }
         };
         if api::validate(&req.questions, &response).is_err() {
             return self.failed(

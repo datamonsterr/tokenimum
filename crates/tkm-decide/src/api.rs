@@ -236,3 +236,137 @@ fn probabilities_valid(answer: &Answer) -> bool {
         Answer::Unknown => false,
     }
 }
+
+/// Cloudflare Workers AI Clef / Clef-flash request payload.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CloudflareRequest {
+    /// Model selector (`clef` or `clef-flash`).
+    pub model: String,
+    /// Already built and redacted state (string, object, or array).
+    pub state: serde_json::Value,
+    /// All questions for one purpose.
+    pub questions: BTreeMap<String, Question>,
+}
+
+/// Return the short selector (`clef`, `clef-flash`, `clairic`) expected in the JSON body.
+#[must_use]
+pub fn cloudflare_model_selector(model: &str) -> &str {
+    let trimmed = model.trim();
+    trimmed.strip_prefix("@cf/cloudflare/").unwrap_or(trimmed)
+}
+
+/// Return the full `@cf/...` Workers AI model ID used in the `/ai/run/{model}` URL.
+#[must_use]
+pub fn cloudflare_model_id(model: &str) -> String {
+    let trimmed = model.trim();
+    if trimmed.starts_with("@cf/") {
+        trimmed.to_owned()
+    } else {
+        format!("@cf/cloudflare/{trimmed}")
+    }
+}
+
+/// Failure when unwrapping or parsing a Cloudflare Workers AI response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloudflareParseError {
+    /// The Workers AI envelope reported `success: false` with a mapped HTTP status.
+    EnvelopeHttp(u16),
+    /// The body was not valid JSON or lacked the expected fields.
+    Unparsable,
+}
+
+fn workers_ai_status(code: u64) -> u16 {
+    match code {
+        10000 => 401,
+        3023 | 3041 | 5016 | 5018 | 5035 => 403,
+        3003 | 3039 | 5004 | 5006 | 5007 => 400,
+        3042 => 404,
+        3007 | 3008 => 408,
+        3036 | 3040 => 429,
+        400..=599 => u16::try_from(code).unwrap_or(502),
+        _ => 502,
+    }
+}
+
+/// Unwrap a Workers AI REST API envelope (or unwrapped compatible response) into a
+/// [`DecisionsResponse`], filling `provider` and computed `usage.cost` when absent.
+///
+/// # Errors
+/// Returns [`CloudflareParseError::EnvelopeHttp`] when `success` is `false` or
+/// [`CloudflareParseError::Unparsable`] when the payload cannot be decoded.
+pub fn parse_cloudflare_response(
+    body: &str,
+    requested_model: &str,
+) -> Result<DecisionsResponse, CloudflareParseError> {
+    let mut data: serde_json::Value =
+        serde_json::from_str(body).map_err(|_| CloudflareParseError::Unparsable)?;
+    let inner = match data.get("success").and_then(serde_json::Value::as_bool) {
+        Some(true) => data
+            .get_mut("result")
+            .filter(|v| v.is_object())
+            .map(serde_json::Value::take)
+            .ok_or(CloudflareParseError::Unparsable)?,
+        Some(false) => {
+            let status = data
+                .get("errors")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|err| err.get("code").and_then(serde_json::Value::as_u64))
+                .map(workers_ai_status)
+                .min_by_key(|&s| !matches!(s, 401 | 403 | 400))
+                .unwrap_or(502);
+            return Err(CloudflareParseError::EnvelopeHttp(status));
+        }
+        None if data.get("result").is_none()
+            && data
+                .get("answers")
+                .is_some_and(serde_json::Value::is_object) =>
+        {
+            data
+        }
+        None => return Err(CloudflareParseError::Unparsable),
+    };
+    let mut response: DecisionsResponse =
+        serde_json::from_value(inner).map_err(|_| CloudflareParseError::Unparsable)?;
+    if response.provider.is_none() {
+        response.provider = Some("cloudflare".into());
+    }
+    if response.usage.cost.is_none() {
+        response.usage.cost =
+            crate::pricing::cloudflare_cost_usd(requested_model, response.usage.input_tokens);
+    }
+    Ok(response)
+}
+
+/// Minimum confidence across all answers in a decision batch, in `[0.0, 1.0]`.
+/// For `noul`, confidence is `|2 * p - 1|`.
+#[must_use]
+pub fn decision_confidence(answers: &BTreeMap<String, Answer>) -> Option<f64> {
+    let mut min_conf: Option<f64> = None;
+    for answer in answers.values() {
+        let conf = match answer {
+            Answer::Noul { noul } if noul.is_finite() => {
+                Some((2.0 * (noul - 0.5).abs()).clamp(0.0, 1.0))
+            }
+            Answer::Choice {
+                confidence,
+                probabilities,
+                ..
+            } => confidence.or_else(|| {
+                probabilities.as_ref().and_then(|p| {
+                    p.values()
+                        .copied()
+                        .filter(|v| v.is_finite())
+                        .reduce(f64::max)
+                })
+            }),
+            Answer::Score { confidence, .. } => *confidence,
+            _ => None,
+        };
+        if let Some(c) = conf.filter(|v| v.is_finite()) {
+            min_conf = Some(min_conf.map_or(c, |m| m.min(c)));
+        }
+    }
+    min_conf
+}

@@ -40,10 +40,60 @@ pub enum KeyError {
         std::io::Error,
     ),
 }
-/// Default key file below the supplied home directory.
+/// Cloudflare Workers AI credentials; `Debug` redacts the API token.
+#[derive(Clone)]
+pub struct CloudflareCredentials {
+    /// Cloudflare account identifier.
+    pub account_id: String,
+    /// Cloudflare API token with Workers AI permissions.
+    pub token: ApiKey,
+}
+impl fmt::Debug for CloudflareCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CloudflareCredentials")
+            .field("account_id", &self.account_id)
+            .field("token", &self.token)
+            .finish()
+    }
+}
+/// Default `OpenRouter` key file below the supplied home directory.
 #[must_use]
 pub fn default_key_file(home: &Path) -> PathBuf {
     home.join(".config/tokenimum/openrouter.env")
+}
+/// Default Cloudflare credentials file below the supplied home directory.
+#[must_use]
+pub fn default_cloudflare_key_file(home: &Path) -> PathBuf {
+    home.join(".config/tokenimum/cloudflare.env")
+}
+/// Load `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` from environment variables
+/// first, falling back independently to a mode-0600 `cloudflare.env` file.
+///
+/// # Errors
+/// Returns missing key, I/O, or insecure file permission errors.
+pub fn load_cloudflare_credentials(
+    account_id_env: Option<String>,
+    token_env: Option<String>,
+    key_file: &Path,
+) -> Result<CloudflareCredentials, KeyError> {
+    let clean = |v: Option<String>| v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    let (env_account, env_token) = (clean(account_id_env), clean(token_env));
+    if let (Some(account_id), Some(token)) = (env_account.clone(), env_token.clone()) {
+        return Ok(CloudflareCredentials {
+            account_id,
+            token: key_from_value(token)?,
+        });
+    }
+    let text = read_secure_key_file(key_file)?;
+    let file_account = env_account.or_else(|| find_dotenv_var(&text, "CLOUDFLARE_ACCOUNT_ID"));
+    let file_token = env_token.or_else(|| find_dotenv_var(&text, "CLOUDFLARE_API_TOKEN"));
+    match (file_account, file_token) {
+        (Some(account_id), Some(token)) => Ok(CloudflareCredentials {
+            account_id,
+            token: key_from_value(token)?,
+        }),
+        _ => Err(KeyError::Missing),
+    }
 }
 /// Load the environment value first, then the reuse file or default file in place.
 ///
@@ -58,6 +108,12 @@ pub fn load_key(
         return key_from_value(value);
     }
     let path = reuse_path.unwrap_or(key_file);
+    let text = read_secure_key_file(path)?;
+    find_dotenv_var(&text, "OPENROUTER_API_KEY")
+        .ok_or(KeyError::Missing)
+        .and_then(key_from_value)
+}
+fn read_secure_key_file(path: &Path) -> Result<String, KeyError> {
     let mut file = std::fs::File::open(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             KeyError::Missing
@@ -75,6 +131,9 @@ pub fn load_key(
     }
     let mut text = String::new();
     std::io::Read::read_to_string(&mut file, &mut text)?;
+    Ok(text)
+}
+fn find_dotenv_var(text: &str, key_name: &str) -> Option<String> {
     // Dotenv assignments override earlier ones, ignoring empty or invalid values.
     for line in text.lines().rev() {
         let line = line.trim();
@@ -82,14 +141,17 @@ pub fn load_key(
         let Some((name, value)) = line.split_once('=') else {
             continue;
         };
-        if name.trim() != "OPENROUTER_API_KEY" {
+        if name.trim() != key_name {
             continue;
         }
-        if let Ok(key) = parse_assignment(value).and_then(key_from_value) {
-            return Ok(key);
+        if let Ok(parsed) = parse_assignment(value) {
+            let trimmed = parsed.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
         }
     }
-    Err(KeyError::Missing)
+    None
 }
 fn key_from_value(value: String) -> Result<ApiKey, KeyError> {
     let trimmed = value.trim();

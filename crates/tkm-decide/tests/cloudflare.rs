@@ -10,7 +10,7 @@ use std::{
 };
 use tkm_decide::{
     api::{NoulCriteria, Question},
-    budget::{InMemoryLedger, SpendLedger},
+    budget::InMemoryLedger,
     cache::Purpose,
     chain::Clock,
     client::{
@@ -39,23 +39,23 @@ struct FakeCf {
 struct FakeCfTransport(Arc<FakeCf>);
 
 impl Transport for FakeCfTransport {
-    async fn post_decision(
+    fn post_decision(
         &self,
-        _key: &ApiKey,
+        key: &ApiKey,
         body: String,
-    ) -> Result<HttpReply, TransportError> {
-        self.post_model_decision(_key, "unknown", body).await
+    ) -> impl std::future::Future<Output = Result<HttpReply, TransportError>> + Send {
+        self.post_model_decision(key, "unknown", body)
     }
 
-    async fn post_model_decision(
+    fn post_model_decision(
         &self,
         _key: &ApiKey,
         model: &str,
         body: String,
-    ) -> Result<HttpReply, TransportError> {
+    ) -> impl std::future::Future<Output = Result<HttpReply, TransportError>> + Send {
         let json: serde_json::Value = serde_json::from_str(&body).unwrap();
         self.0.calls.lock().unwrap().push((model.to_owned(), json));
-        self.0
+        let reply = self.0
             .scripts
             .lock()
             .unwrap()
@@ -66,7 +66,8 @@ impl Transport for FakeCfTransport {
                     status: 200,
                     body: r#"{"success":true,"errors":[],"messages":[],"result":{"model":"clef-flash","answers":{"stuck":{"type":"noul","noul":0.95}},"usage":{"input_tokens":100,"output_tokens":0}}}"#.into(),
                 })
-            })
+            });
+        std::future::ready(reply)
     }
 }
 

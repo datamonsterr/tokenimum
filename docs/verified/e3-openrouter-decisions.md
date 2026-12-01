@@ -42,16 +42,19 @@ finite and within 0–1; a `choice` names a criteria key; a `score` is within 0 
 ## Decision models
 
 Source: <https://openrouter.ai/api/v1/models?output_modalities=decisions>, snapshot stored as
-`crates/tkm-decide/tests/fixtures/models-decisions-2026-10-29.json`.
+`crates/tkm-decide/tests/fixtures/models-decisions-2026-10-29.json` and re-verified 2026-12-02.
+
+Update (2026-12-02, issue #11 / #39): `inception/mercury-decide:free` and
+`inception/mercury-decide-20260930` were removed from OpenRouter and return HTTP 404. They have
+been dropped from the default OpenRouter chain. Live default chain slugs:
 
 | Slug | Canonical (dated) slug | Prompt price per token | Context |
 | --- | --- | --- | --- |
-| `inception/mercury-decide` | `inception/mercury-decide-20260930` | 0.00000002 | 65,536 |
+| `perplexity/pplx-decider-flash-v1.3:free` | `perplexity/pplx-decider-flash-v1.3-20261112` | 0 | 262,144 |
 | `perplexity/pplx-decider-flash-v1.2` | `perplexity/pplx-decider-flash-v1.2-20261016` | 0.00000001 | 262,144 |
 | `typesafe/jev-1.14` | `typesafe/jev-1.14-20261014` | 0.000000042 | 262,144 |
 
-- `inception/mercury-decide:free` is not listed (still unavailable for free, as SPEC 8.2 notes).
-  It stays at chain priority 0 behind the `:free` re-probe.
+- `perplexity/pplx-decider-flash-v1.3:free` sits at chain priority 0 behind the `:free` re-probe.
 - Completion price is `0` for every decisions model.
 - `~...-latest` aliases exist (`~typesafe/jev-latest`, `~perplexity/pplx-decider-flash-latest`);
   the chain rejects them.
