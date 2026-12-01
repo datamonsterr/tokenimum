@@ -120,7 +120,7 @@ CREATE TABLE installs (
 
 /// Migrations in schema version order.
 pub(crate) const MIGRATIONS: &[&str] = &[
-    V001, V002, V003, V004, V005, V006, V007, V008, V009, V010, V011, V012, V013,
+    V001, V002, V003, V004, V005, V006, V007, V008, V009, V010, V011, V012, V013, V014,
 ];
 
 /// Distinct judged turns and the first decision timestamp survive daemon restarts.
@@ -266,7 +266,7 @@ mod report_schema_tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 13);
+        assert_eq!(version, 14);
         let legacy = store
             .get_fact(&tkm_core::model::RepoKey("legacy".into()), "f")
             .unwrap()
@@ -407,7 +407,7 @@ CREATE INDEX IF NOT EXISTS keepalive_savings_time ON keepalive_savings(realized_
 ";
 
 /// Model routing turn ledger (#42).
-pub(crate) const V013: &str = r"
+pub(crate) const V014: &str = r"
 CREATE TABLE IF NOT EXISTS routing_turns (
     id INTEGER PRIMARY KEY,
     session_key TEXT NOT NULL,
