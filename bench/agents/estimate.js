@@ -2,7 +2,7 @@
 'use strict';
 // Cost and quota estimator for the tokenimum agent benchmark.
 // Usage:
-//   node bench/agents/estimate.js [--tasks main|all|id1,id2] [--arms all-arms|off,all] [--runs 3] [--accounts 2] [--model gpt-6.2] [--json]
+//   node bench/agents/estimate.js [--tasks main|all|id1,id2] [--arms all-arms|off,all] [--runs 3] [--accounts 2] [--model gpt-6.2] [--prices '{"input":2.5,"cached_input":0.25,"output":10}'] [--prices-file path.json] [--json]
 const fs = require('fs');
 const path = require('path');
 const L = require('./lib');
@@ -15,6 +15,8 @@ function parseArgs(argv) {
     accountsCount: 2,
     accountsFile: null,
     model: 'gpt-6.2',
+    prices: null,
+    pricesFile: fs.existsSync(path.join(__dirname, 'prices.json')) ? path.join(__dirname, 'prices.json') : null,
     tasksDir: path.join(__dirname, 'tasks'),
     json: false,
   };
@@ -34,10 +36,16 @@ function parseArgs(argv) {
         break;
       }
       case '--model': o.model = need(i++); break;
+      case '--prices': o.prices = JSON.parse(need(i++)); break;
+      case '--prices-file': o.pricesFile = path.resolve(need(i++)); break;
       case '--tasks-dir': o.tasksDir = path.resolve(need(i++)); break;
       case '--json': o.json = true; break;
       default: console.error(`unknown arg: ${argv[i]}`); process.exit(2);
     }
+  }
+  if (!o.prices && o.pricesFile) {
+    const raw = JSON.parse(fs.readFileSync(o.pricesFile, 'utf8'));
+    o.prices = raw[o.model] || raw.default || raw;
   }
   return o;
 }
@@ -55,6 +63,10 @@ function loadTasks(tasksDir, spec) {
 
 function renderEstimate(est) {
   const fmtInt = (n) => Math.round(n).toLocaleString('en-US');
+  const p = est.prices || L.MODEL_PRICES_PER_M.default;
+  const priceLabel = est.prices_assumed
+    ? `Assumed placeholder prices (override via --prices or --prices-file): $${p.input}/M in, $${p.cached_input}/M cached, $${p.output}/M out`
+    : `Configured prices: $${p.input}/M in, $${p.cached_input}/M cached, $${p.output}/M out`;
   const lines = [
     `## Benchmark Spend & Quota Estimate (${est.model})`,
     '',
@@ -62,7 +74,8 @@ function renderEstimate(est) {
     `- Runs per arm x task: ${est.runs_per_arm_task}`,
     `- Total agent runs: **${est.total_runs}**`,
     `- Total estimated tokens (input + output): **${fmtInt(est.total_tokens)}**`,
-    `- Estimated list-price cost (assuming $${L.MODEL_PRICES_PER_M.default.input}/M in, $${L.MODEL_PRICES_PER_M.default.cached_input}/M cached, $${L.MODEL_PRICES_PER_M.default.output}/M out): **$${est.estimated_cost_usd.toFixed(2)}**`,
+    `- ${priceLabel}`,
+    `- Estimated cost: **$${est.estimated_cost_usd.toFixed(2)}**`,
     '',
     '### Per account',
     '| account | runs | est. tokens |',
@@ -85,7 +98,7 @@ if (require.main === module) {
   const accounts = o.accountsFile
     ? JSON.parse(fs.readFileSync(o.accountsFile, 'utf8'))
     : Array.from({ length: o.accountsCount }, (_, i) => ({ name: `account-${String.fromCharCode(97 + i)}`, codex_home: `/placeholder/${i}` }));
-  const est = L.estimateRun({ tasks, arms, runs: o.runs, accounts, model: o.model });
+  const est = L.estimateRun({ tasks, arms, runs: o.runs, accounts, model: o.model, prices: o.prices });
   console.log(o.json ? JSON.stringify(est, null, 2) : renderEstimate(est));
 }
 

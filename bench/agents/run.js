@@ -60,6 +60,8 @@ function parseArgs(argv) {
     allowSingleAccount: false,
     dryRun: false,
     estimate: false,
+    prices: null,
+    pricesFile: fs.existsSync(path.join(HERE, 'prices.json')) ? path.join(HERE, 'prices.json') : null,
   };
   const need = (i) => { if (argv[i + 1] === undefined) die(`${argv[i]} needs a value`); return argv[i + 1]; };
   for (let i = 0; i < argv.length; i++) {
@@ -75,12 +77,18 @@ function parseArgs(argv) {
       case '--templates-dir': o.templatesDir = path.resolve(need(i++)); break;
       case '--codex-bin': o.codexBin = need(i++); break;
       case '--tkm-bin-dir': o.tkmBinDir = path.resolve(need(i++)); break;
+      case '--prices': o.prices = JSON.parse(need(i++)); break;
+      case '--prices-file': o.pricesFile = path.resolve(need(i++)); break;
       case '--allow-unfrozen': o.allowUnfrozen = true; break;
       case '--allow-single-account': o.allowSingleAccount = true; break;
       case '--dry-run': o.dryRun = true; break;
       case '--estimate': o.estimate = true; break;
       default: die(`unknown argument: ${argv[i]}`);
     }
+  }
+  if (!o.prices && o.pricesFile) {
+    const raw = JSON.parse(fs.readFileSync(o.pricesFile, 'utf8'));
+    o.prices = raw[o.model] || raw.default || raw;
   }
   if (!o.tasks) o.tasks = o.dryRun ? 'toy' : 'main';
   if (o.dryRun) {
@@ -427,7 +435,7 @@ async function main() {
   }
 
   if (opts.estimate) {
-    const est = L.estimateRun({ tasks, arms, runs: opts.runs, accounts, model: opts.model });
+    const est = L.estimateRun({ tasks, arms, runs: opts.runs, accounts, model: opts.model, prices: opts.prices });
     console.log(renderEstimate(est));
     return;
   }
@@ -443,7 +451,7 @@ async function main() {
   }
 
   fs.mkdirSync(opts.out, { recursive: true });
-  const ctx = { opts, frozen: fz.ok ? fz.hash : false };
+  const ctx = { opts, frozen: fz.ok ? fz.sha256 : false };
   const matrix = L.buildMatrix({ arms, tasks, runs: opts.runs, accounts });
   const todo = matrix.filter((c) => !fs.existsSync(path.join(opts.out, `${c.arm}__${c.task.id}__r${c.run}`, 'cell.json')));
   console.log(`matrix: ${todo.length} cell(s) to run (${matrix.length - todo.length} already done), tkm=${opts.tkmBinDir || 'unavailable'}`);

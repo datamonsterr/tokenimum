@@ -138,8 +138,19 @@ function codexUsage(parsed) {
   };
 }
 
-function estimateTokenCostUsd(usage, model = 'gpt-6.2') {
-  const p = MODEL_PRICES_PER_M[model] || MODEL_PRICES_PER_M.default;
+function resolvePrices(modelOrPrices) {
+  if (modelOrPrices && typeof modelOrPrices === 'object') {
+    return {
+      input: Number(modelOrPrices.input) || 0,
+      cached_input: Number(modelOrPrices.cached_input) || 0,
+      output: Number(modelOrPrices.output) || 0,
+    };
+  }
+  return MODEL_PRICES_PER_M[modelOrPrices] || MODEL_PRICES_PER_M.default;
+}
+
+function estimateTokenCostUsd(usage, modelOrPrices = 'gpt-6.2') {
+  const p = resolvePrices(modelOrPrices);
   const uncached = Math.max(0, (usage.input_tokens || 0) - (usage.cached_input_tokens || 0));
   const cached = usage.cached_input_tokens || 0;
   const output = usage.output_tokens || 0;
@@ -498,7 +509,9 @@ function taskTokenEstimate(task) {
   return TASK_PROFILE_DEFAULTS[kind] || TASK_PROFILE_DEFAULTS.short;
 }
 
-function estimateRun({ tasks, arms = ARMS, runs = 3, accounts = [{ name: 'acct-a' }, { name: 'acct-b' }], model = 'gpt-6.2' }) {
+function estimateRun({ tasks, arms = ARMS, runs = 3, accounts = [{ name: 'acct-a' }, { name: 'acct-b' }], model = 'gpt-6.2', prices = null }) {
+  const prices_assumed = !prices;
+  const resolvedPrices = resolvePrices(prices || model);
   const runs_per_account = {};
   const tokens_per_account = {};
   for (const a of accounts) {
@@ -516,7 +529,7 @@ function estimateRun({ tasks, arms = ARMS, runs = 3, accounts = [{ name: 'acct-a
       const task = tasks[ti];
       const est = taskTokenEstimate(task);
       const cellTokens = (est.input_tokens || 0) + (est.output_tokens || 0);
-      const cellCost = estimateTokenCostUsd(est, model);
+      const cellCost = estimateTokenCostUsd(est, resolvedPrices);
       if (!per_task[task.id]) {
         per_task[task.id] = { runs: 0, tokens_per_run: cellTokens, total_tokens: 0, estimated_cost_usd: 0 };
       }
@@ -536,6 +549,8 @@ function estimateRun({ tasks, arms = ARMS, runs = 3, accounts = [{ name: 'acct-a
 
   return {
     model,
+    prices: resolvedPrices,
+    prices_assumed,
     arms,
     runs_per_arm_task: runs,
     total_runs,

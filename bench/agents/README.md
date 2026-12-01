@@ -28,6 +28,8 @@ The harness under `bench/agents/` is implemented in **Node.js** (zero external d
 
 ```bash
 node bench/agents/estimate.js --tasks main --arms all-arms --runs 3 --model gpt-6.2
+# Override assumed token prices ($ per 1M tokens):
+node bench/agents/estimate.js --tasks main --runs 3 --prices '{"input":2.5,"cached_input":0.25,"output":10}'
 # or via run.js:
 node bench/agents/run.js --estimate --tasks main --runs 3
 ```
@@ -35,7 +37,7 @@ node bench/agents/run.js --estimate --tasks main --runs 3
 ### 2. Free dry run (no API spend, fake `codex`, real `tkm`/`tkmd`/`tkm-hook` if built)
 
 ```bash
-node bench/agents/run.js --dry-run --out /tmp/tkm-bench-dryrun
+node bench/agents/run.js --dry-run   # defaults --out to a scratch dir under os.tmpdir()
 ```
 
 The dry run:
@@ -69,7 +71,7 @@ node bench/agents/aggregate.js bench/agents/raw/run-01
 
 ## Anti-Cheat Rules
 
-1. **Frozen task set before tuning**: `FROZEN` records the freeze commit SHA, `tasks.sha256` records SHA-256 checksums of all task files, and `check-frozen.js` verifies no task, prompt, hidden grader, or harness core file (`lib.js`, `prepare.js`, `run.js`) has been modified or has untracked files under `tasks/`.
+1. **Frozen task set before tuning**: `FROZEN` is a content-based JSON manifest holding a `sha256` over the sorted `(path, sha256)` list of `tasks/`, `run.js`, `prepare.js`, `lib.js`, `policy.js`, and `tasks.sha256`, plus `frozen_at`. Because it is content-based (requiring no git history), it remains valid after squash-merges. `check-frozen.js` recomputes the manifest and prints any changed, added, or removed files. `tasks.sha256` also records per-file SHA-256 checksums of all task files.
 2. **Per-cell isolation**: Every cell gets a fresh `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, `TMPDIR`, and `CODEX_HOME` (copying only `auth.json` with mode `0600`; source account dirs are never modified). An isolated `tkmd` is started per cell and stopped cleanly at cell end; the machine's running `tkmd` and `~/.config/tokenimum` / `~/.codex*` are never touched.
 3. **History stripped / squashed**: `prepare.js` builds squashed (or `keep:N`) templates with remotes and tags removed, and `run.js` aborts if `fix_commit` is reachable in the workspace.
 4. **Hidden graders**: `tasks/<id>/hidden/` stays outside the workspace during the agent run. After the agent exits, `agent.diff` is saved, any files matching `test_globs` are restored from `HEAD` (or deleted if newly added), `hidden/` is copied in, and both `hidden_cmd` and `suite_cmd` must exit `0` without timing out.
