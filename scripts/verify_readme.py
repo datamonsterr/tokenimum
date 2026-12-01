@@ -76,11 +76,15 @@ def verify(bin_dir, base):
 
     try:
         run('--help')
+        run('--version')
         run('init', '--help')
         run('init', '--dry-run', '--preset', 'offline')
         run('init', '--yes', '--preset', 'offline')
         run('doctor')
         run('status')
+        run('features', 'list')
+        run('features', 'on', 'context_budget')
+        run('features', 'off', 'context_budget')
         run('init', '--yes', '--only', 'claude', '--preset', 'offline')
         run('facts', '--brief')
         # No action exists in this fresh repository: exit 0 with a notice. The installer job
@@ -95,6 +99,8 @@ def verify(bin_dir, base):
         json.loads(exported)
         (project / 'tokenimum-state.json').write_text(exported)
         run('config', 'preset', 'offline')
+        run('config', 'set', 'ui.web.enabled', 'true')
+        run('proxy', 'status')
         run('replay', '--bench', str(ROOT / 'fixtures/bench'))
         # Give the actual interactive monitor a PTY; wait for a frame before quitting.
         master, slave = pty.openpty()

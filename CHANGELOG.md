@@ -1,0 +1,26 @@
+# Changelog
+
+All notable changes to `tokenimum` are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-02
+
+### Added
+- **Feature registry and live toggles (#45, ADR 0053):** Central `tkm-config::features` registry with `[features]` boolean gates, repository trust boundaries (`repo_can_enable`), `tkm features list|on|off`, live reload in `tkmd`, and a `Features` pane (`7`) in `tkm top`.
+- **Cloudflare Workers AI decision provider (#46, ADR 0055):** Default `decide.provider = "cloudflare"` using `@cf/cloudflare/clef-flash` with confidence-gated escalation to `@cf/cloudflare/clef`, `~/.config/tokenimum/cloudflare.env` credential loading (`0600`), and refreshed OpenRouter fallback chain.
+- **Prompt-cache keep-alive proxy (#50, ADR 0054):** Optional local pass-through proxy (`tkm proxy enable|disable|status`) for Anthropic API-key logins (`ANTHROPIC_API_KEY` / `apiKeyHelper`), keeping idle prompt caches warm up to `keepalive.idle_limit` (`3h`), while refusing subscription/OAuth credentials.
+- **Per-session context budget (#49, ADR 0056):** Tracks latest context size (`input + cache_read + cache_write`), writes redacted `.md`/`.json` snapshots under `<data_dir>/context-state/`, steers compaction at `context_budget.threshold_tokens` (`100000`), and offers orchestrator restart-with-state hints.
+- **Cache-aware model routing (#52, ADR 0057):** Optional per-turn routing of routine Anthropic API-key turns (`claude-opus-5-5` → `claude-sonnet-5-5`) gated by Clef confidence, `routing.always_strong` roles, cache-write cost checks, and sticky routing.
+- **Cross-platform release & installer improvements (#26, #30):** Static Linux musl (`x86_64`, `aarch64`) and macOS (`x86_64`, `aarch64`) release archives, `install.sh` and Windows WSL2 `install.ps1`, and `tkmd` built with the `web` dashboard feature enabled by default in release archives.
+
+### Fixed
+- **Daemon lifecycle and single-instance locking (#31, #33):** Enforced one `tkmd` per data directory, managed start from `tkm-hook`, and clearer diagnostics when `ui.web.enabled` or bind fails.
+- **Ledger pricing and TUI/status display (#29, #34, #35, #36):** Fixed live ledger pricing, stale skill evidence, `tkm status` empty-list formatting (`none`), Spend sparkline data source, and blank TUI panes.
+- **Decision client (#5) and CI stability (#6, #32, #37):** Improved `tkm-decide` reliability and benchmark/CI workflow caching.
+
+## [0.0.0] - 2026-10-30
+
+### Added
+- Initial preview release: `tkm`, `tkm-hook`, and `tkmd` binaries, eight host adapters (Claude Code, Codex, Antigravity, Cursor, Kimi Code, Codewhale/DeepSeek, opencode, Pi), SQLite store, repository facts, loop guard, tool pruning, `tkm top` TUI, and optional web dashboard.

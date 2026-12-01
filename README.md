@@ -1,204 +1,112 @@
-# tokenimum
+<div align="center">
+  <img src="docs/images/logo.svg" alt="tokenimum logo" width="96" height="96">
+  <h1>tokenimum</h1>
+  <p><strong>A local Rust daemon and hook client that helps coding agents remember your repository, avoid failure loops, and waste fewer tokens.</strong></p>
 
-**Help coding agents remember your project and waste fewer tokens.**
+  <p>
+    <a href="https://github.com/datamonsterr/tokenimum/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/datamonsterr/tokenimum/ci.yml?branch=main&label=CI" alt="CI"></a>
+    <a href="https://github.com/datamonsterr/tokenimum/releases"><img src="https://img.shields.io/github/v/release/datamonsterr/tokenimum?include_prereleases&label=release" alt="Latest Release"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/datamonsterr/tokenimum" alt="License: Apache-2.0"></a>
+  </p>
 
-[Install](#installation) · [Use it in a project](#use-it-in-a-project) ·
-[Update](#updating) · [Benchmarks](#benchmarks) · [Contributing](CONTRIBUTING.md)
+  <p>
+    <a href="#features">Features</a> ·
+    <a href="#installation">Install</a> ·
+    <a href="#per-agent-setup">Agents</a> ·
+    <a href="#configuration">Config</a> ·
+    <a href="#privacy-what-leaves-the-machine">Privacy</a> ·
+    <a href="#benchmarks">Benchmarks</a>
+  </p>
+</div>
 
-## What is tokenimum?
+---
 
-tokenimum is a local tool that helps coding agents reuse what they learn about your project.
-It saves useful facts from coding sessions and brings them into later sessions. It also detects
-repeated failure loops and proposes removing tools the project does not use. For example,
-an agent can learn that this repository needs `python -m pytest` instead
-of `pytest`, rather than rediscovering the same fix each session.
+## Why tokenimum?
 
-This is an early preview. The CLI, daemon, eight host adapters, and offline tests are implemented;
-real-world token savings and live decision-model quality have not yet been established.
-See the [implementation status and known gaps](docs/spec-conformance.md).
+Coding agents repeatedly pay for the same mistakes and context bloat across sessions in the same repository:
 
-## How does it work?
+- **Rediscovering repository quirks:** Agents re-run failing commands (e.g., `pytest` instead of `python -m pytest`) every new session unless those facts are captured and injected.
+- **Unchecked failure loops:** An agent stuck on a failing build or edit loop burns turns until interrupted.
+- **Prompt-cache expiries during idle waits:** In our real-session analysis ([#40](https://github.com/datamonsterr/tokenimum/issues/40)), **90 cache expiries rewrote 18M tokens ($108 of $551 total spend)**—43 of them after sitting idle for more than 1 hour while waiting on workers, CI, or a human.
+- **Runaway context growth:** In long-running sessions ([#41](https://github.com/datamonsterr/tokenimum/issues/41)), **orchestrator sessions accounted for 77% of total cost**, with only **1 compaction observed across 217 sessions**, allowing contexts to grow to 300k–600k tokens.
 
-![A coding session sends events through hooks and shims to a local daemon, which learns repository facts and helps the next session. OpenRouter judgments are optional.](docs/images/how-tokenimum-works.png)
+`tokenimum` addresses these with a fast local Rust hook client (`tkm-hook`), a persistent per-user daemon (`tkmd`), and a CLI/TUI (`tkm`).
 
-1. **Observe a session.** A host hook or shim sends events through `tkm-hook` to the local
-   daemon, `tkmd`. The daemon tracks tool calls and reads supported session logs.
-2. **Learn about the repository.** Completed and idle sessions are folded into evidence:
-   useful commands, repository facts, recurring failures, and tool usage. SQLite stores this
-   state locally, with facts scoped to the repository.
-3. **Help the next session.** tokenimum supplies relevant facts, detects failure loops, and
-   proposes tool pruning. Available actions depend on the host and preset. New repositories
-   need session evidence before there is anything useful to reuse.
-4. **Inspect the result.** Use `tkm` to see status, facts, decisions, and the evidence behind
-   an action. The terminal monitor shows activity as it happens.
+---
 
-Optional decision requests judge small questions using redacted digests. By default
-(`decide.provider = "cloudflare"`), tokenimum uses Cloudflare Workers AI System One models
-(`@cf/cloudflare/clef-flash` with confidence-gated escalation to `@cf/cloudflare/clef`).
-OpenRouter (`decide.provider = "openrouter"`) remains available as an optional provider. The
-`offline` preset disables these requests and keeps code-based evidence and deterministic
-rules. Offline mode applies to tokenimum; your coding agent still uses its own model service.
+## How it works
 
-### Supported coding agents
+![A coding session sends events through hooks and shims to a local daemon (`tkmd`), which tracks turns, folds sessions into SQLite, and optionally calls Cloudflare Workers AI (or OpenRouter) on redacted digests, or fronts opted-in API-key traffic via `tkm proxy`.](docs/images/how-tokenimum-works.png)
 
-| Agent | Integration |
-| --- | --- |
-| Claude Code | Native hooks |
-| Codex | Native hooks |
-| Antigravity (`agy`) | Native hooks |
-| Cursor | Native hooks |
-| Kimi Code | Native hooks; event output capabilities vary |
-| DeepSeek harness (Codewhale) | Native hooks |
-| opencode | TypeScript plugin shim |
-| Pi | TypeScript extension shim |
+1. **Observe a session (`tkm-hook` → `tkmd`):** Host hooks or thin shims forward session, prompt, tool, and stop events over a local Unix socket to `tkmd` (sub-2 ms p50 for native hooks).
+2. **Learn repository facts & tool usage:** Idle and completed sessions are folded into SQLite (`tokenimum.db`) to extract verified repository commands/facts, track unused tools for pruning proposals, and record cache-aware token spend.
+3. **Steer the next session:** On prompt/session start, `tokenimum` injects relevant learned facts, warns on repeated failure loops, tracks per-session context budgets, and—when opted in for API-key logins—keeps idle prompt caches warm or routes routine turns to a cheaper model.
+4. **Fail open:** If `tkmd` is stopped, a network call fails, or `offline` preset is active, your coding agent continues unchanged.
 
-Host capabilities differ; native hooks do not imply that every host supports every action.
-With shims disabled, opencode and Pi use session-log folding and instructions instead of live
-interception. See [host verification](docs/verified/e5b-hosts.md) and
-[opencode/Pi integration details](docs/verified/opencode-pi.md).
+---
 
-## Prerequisites
+## Features
 
-- At least one supported coding agent, installed and initialized under your user account.
-- A project checkout. Run repository-specific commands from inside that project.
-- Optional: Cloudflare Workers AI credentials (`CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`
-  in `~/.config/tokenimum/cloudflare.env`, mode `0600`) or an `OPENROUTER_API_KEY` for
-  model-assisted decisions. Start offline without a key.
+All features live in the central registry (`tkm features list`) and can be toggled live (`tkm features on|off <name>`) or via the `Features` pane (`7`) in `tkm top`:
 
-#### Setting up Cloudflare Workers AI credentials
+| Feature | Default | What it does | Sends data off machine? |
+| --- | --- | --- | --- |
+| `fact_injection` | `on` | Injects learned repository facts and context into prompts | No |
+| `facts` | `on` | Extracts and maintains repository facts from sessions | No (unless `decisions` or `fact_extraction_model` is used) |
+| `loop_guard` | `on` | Detects repeated failure loops and injects redirects | Only if `decisions` is `on` and key is configured |
+| `prune` | `on` | Collects tool-usage evidence and proposes tool pruning | No |
+| `decisions` | `on` | Sends redacted turn/fact digests to decision models (Cloudflare Clef by default, or OpenRouter) | **Yes** (redacted digests when key is configured; disabled in `offline` preset) |
+| `session_folding` | `on` | Folds completed and idle session logs into evidence | No |
+| `ledger` | `on` | Records token usage and priced session costs in SQLite | No |
+| `host_claude` | `on` | Enables the Claude Code host adapter | No |
+| `host_codex` | `on` | Enables the Codex host adapter | No |
+| `host_agy` | `on` | Enables the Antigravity (`agy`) host adapter | No |
+| `host_cursor` | `on` | Enables the Cursor host adapter | No |
+| `host_kimi` | `on` | Enables the Kimi Code host adapter | No |
+| `host_deepseek` | `on` | Enables the DeepSeek harness (Codewhale) host adapter | No |
+| `host_opencode` | `on` | Enables the opencode host adapter | No |
+| `host_pi` | `on` | Enables the Pi host adapter | No |
+| `context_budget` | `off` | Tracks per-session context size (`threshold_tokens` default `100000`), writes redacted state snapshots, and steers compaction | No |
+| `model_routing` | `off` | Routes routine Anthropic API-key turns (`claude-opus-5-5` → `claude-sonnet-5-5`) via `tkm proxy` | **Yes** (redacted turn digest to decision provider + proxied turn to Anthropic upstream) |
+| `cache_keepalive` | `off` | Sends 1-token keep-alive pings via `tkm proxy` for idle Anthropic API-key sessions | **Yes** (re-sends session's last request to Anthropic upstream) |
+| `fact_extraction_model` | `off` | Uses Cloudflare `@cf/cloudflare/clairic` for typed fact extraction from session evidence ([#47](https://github.com/datamonsterr/tokenimum/issues/47)) | **Yes** (redacted evidence to Cloudflare Workers AI) |
 
-1. In the Cloudflare dashboard, open **Workers AI** and copy your **Account ID**.
-2. Create an API token (**My Profile → API Tokens → Create Token**). You can use the
-   **Workers AI** template, or a custom token with the minimum permissions:
-   `Workers AI - Read` and `Workers AI - Edit`.
-3. Save both values in `~/.config/tokenimum/cloudflare.env` with mode `0600`:
+> [!NOTE]
+> Features that spend money or send data off the machine (`decisions`, `model_routing`, `cache_keepalive`, `fact_extraction_model`) cannot be enabled by repository-local config files (`.tokenimum.toml`, `.tokenimum.local.toml`), though any repository config may turn them **off**.
 
-   ```bash
-   install -m 600 /dev/null ~/.config/tokenimum/cloudflare.env
-   cat <<'EOF' > ~/.config/tokenimum/cloudflare.env
-   CLOUDFLARE_ACCOUNT_ID=your-account-id
-   CLOUDFLARE_API_TOKEN=your-api-token
-   EOF
-   ```
-
-   Environment variables (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`) override the file.
-   To use OpenRouter instead, set `decide.provider = "openrouter"` in `~/.config/tokenimum/config.toml`.
-
-The daemon uses a user service when available and can fall back to a detached process.
-It does not require root.
+---
 
 ## Installation
 
-The installer downloads a release, verifies its archive and binary SHA-256 checksums, and installs
-`tkm`, `tkm-hook`, and `tkmd` into `~/.local/bin`. No Rust toolchain, system musl, or `sudo` is needed.
-It requires Bash, `tar`, and either `sha256sum` or `shasum`. Windows installs into WSL2.
+### Release binaries (Linux & macOS)
 
-For a public repository, install the latest stable release with:
+The installer downloads a release archive, verifies both the archive and per-binary SHA-256 checksums, and installs `tkm`, `tkm-hook`, and `tkmd` into `~/.local/bin` (no Rust toolchain or `sudo` required):
 
 ```bash
-# Linux
-curl -fsSL https://raw.githubusercontent.com/datamonsterr/tokenimum/main/install.sh | bash
-# macOS
+# Linux (x86_64 / aarch64 static musl) and macOS (Intel / Apple Silicon)
 curl -fsSL https://raw.githubusercontent.com/datamonsterr/tokenimum/main/install.sh | bash
 ```
 
+To install a specific tag (including prereleases such as `v0.0.0`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/datamonsterr/tokenimum/main/install.sh |
+  bash -s -- --version v0.1.0
+```
+
+### Windows (WSL2)
+
+Run in PowerShell to install into your default WSL2 distribution:
+
 ```powershell
-# Windows (WSL2)
 irm https://raw.githubusercontent.com/datamonsterr/tokenimum/main/install.ps1 | iex
 ```
 
-The existing `v0.0.0`
-preview contains Linux assets only. macOS assets require a new release.
+### Manual / offline archive install
 
-### Platform support
-
-| Machine | Installer / release archive | Notes |
-| --- | --- | --- |
-| Linux, Intel/AMD 64-bit (`x86_64`) | Supported | Static musl binaries; works across glibc and musl distributions |
-| Linux, ARM64 (`aarch64` / `arm64`) | Supported | Same installer; selects the ARM64 archive automatically |
-| macOS, Intel or Apple Silicon | Native archive | Selects the matching macOS archive |
-| Windows with WSL2, x86_64 or ARM64 | PowerShell installer | Install and run your coding agent inside the same WSL2 distribution |
-| Native Windows, 32-bit Linux, other architectures | No release archive | Use a supported Linux environment |
-
-### Install with GitHub CLI
-
-Install the [GitHub CLI](https://cli.github.com/) and run `gh auth login` once with an account
-that has repository access. Then run in Bash:
+Download `tokenimum-<target>.tar.gz` and its `.sha256` file from [Releases](https://github.com/datamonsterr/tokenimum/releases) (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `x86_64-apple-darwin`, `aarch64-apple-darwin`), then:
 
 ```bash
-set -o pipefail
-gh api -H 'Accept: application/vnd.github.raw+json' \
-  'repos/datamonsterr/tokenimum/contents/install.sh?ref=main' |
-  bash -s -- --method gh --version v0.0.0
-```
-
-The current release, `v0.0.0`, is a **preview**. Select it explicitly: GitHub's `latest` endpoint
-only selects stable releases, and none is published yet.
-
-For Windows, authenticate `gh` on Windows to fetch the PowerShell script and also authenticate
-`gh` **inside WSL** for the release assets. Run this in PowerShell (replace the version once a
-new release is available):
-
-```powershell
-& ([scriptblock]::Create((gh api -H 'Accept: application/vnd.github.raw+json' 'repos/datamonsterr/tokenimum/contents/install.ps1?ref=main' | Out-String))) -Version v0.0.0 -Method gh
-```
-
-Alternatively, set `GH_TOKEN` and install `jq` inside WSL and use `-Method curl`. The script
-requires a working default WSL2 distribution; run `wsl --install` if needed. Run the installed
-binaries and coding agent in that distribution.
-
-Make the commands available in this terminal:
-
-```bash
-export PATH="$HOME/.local/bin:$PATH"
-tkm --version
-```
-
-Add that `export` line to `~/.bashrc` (Bash) or `~/.zshrc` (Zsh) for future terminals.
-Then [initialize tokenimum in your project](#use-it-in-a-project).
-
-### Install with curl
-
-To install the preview with curl, run
-
-```bash
-set -o pipefail
-curl -fsSL https://raw.githubusercontent.com/datamonsterr/tokenimum/main/install.sh |
-  bash -s -- --method curl --version v0.0.0
-```
-
-To use the authenticated API, install `jq` and export `GH_TOKEN` with read access to this repository.
-
-```bash
-set -o pipefail
-curl -fsSL -H "Authorization: Bearer ${GH_TOKEN:?Export GH_TOKEN first}" \
-  -H 'Accept: application/vnd.github.raw+json' \
-  'https://api.github.com/repos/datamonsterr/tokenimum/contents/install.sh?ref=main' |
-  bash -s -- --method curl --version v0.0.0
-```
-
-Both download methods support `--bin-dir /absolute/path` and `--version TAG`. For example,
-append `--bin-dir "$HOME/bin"` to install elsewhere, and put that directory on `PATH`.
-The installer prints its next steps and does not edit your shell files or agent configuration.
-You can also download and inspect [install.sh](install.sh) before running `bash install.sh --help`.
-
-### Install from release assets (manual or offline)
-
-Download the matching archive **and** its adjacent `.sha256` file from
-[Releases](https://github.com/datamonsterr/tokenimum/releases) and copy
-these files to another machine with the same OS and architecture; the destination needs no network.
-
-| Platform | Archive |
-| --- | --- |
-| Linux x86_64 | `tokenimum-x86_64-unknown-linux-musl.tar.gz` |
-| Linux ARM64 | `tokenimum-aarch64-unknown-linux-musl.tar.gz` |
-| macOS Intel | `tokenimum-x86_64-apple-darwin.tar.gz` |
-| macOS Apple Silicon | `tokenimum-aarch64-apple-darwin.tar.gz` |
-
-In a new directory containing those two files, set `archive` to your filename, then run:
-
-```bash
-set -e
 archive=tokenimum-x86_64-unknown-linux-musl.tar.gz
 sha256sum -c "$archive.sha256"
 tar -xzf "$archive"
@@ -209,286 +117,208 @@ export PATH="$HOME/.local/bin:$PATH"
 tkm --version
 ```
 
-If you also copied `install.sh`, you can replace those steps with
-`bash install.sh --archive "$PWD/tokenimum-x86_64-unknown-linux-musl.tar.gz"`
-(use the ARM64 filename on ARM64); it verifies and installs without downloading.
-For updates, stop the daemon first as described below. For build provenance and publication
-details, see the [release guide](docs/release.md).
+### From source
+
+Requires Rust `1.99.1+` (edition 2024):
+
+```bash
+cargo build --release -p tkm-cli -p tkm-hook -p tkmd --all-features --locked
+install -m755 target/release/tkm target/release/tkm-hook target/release/tkmd "$HOME/.local/bin/"
+```
 
 ### Updating
 
-1. Finish active coding sessions and stop the daemon. With a systemd user service, run
-   `systemctl --user stop tkmd.service`. If `init` reported a detached process instead (for
-   example, without systemd), run `pkill -u "$(id -u)" -x tkmd`; exit code 1 means none was running.
-2. Re-run your installation command with the desired `--version TAG`, using the **same bin
-   directory**. Choose a published tag from [Releases](https://github.com/datamonsterr/tokenimum/releases).
-   Once stable releases exist, `--version latest` selects the newest stable release. Previews
-   always need an explicit tag. Manual/offline users repeat the release-asset steps with the new files.
-3. From your project, refresh integrations and start the daemon with your existing preset:
+Stop the running `tkmd` (`systemctl --user stop tkmd.service` or `pkill -u "$(id -u)" -x tkmd`), re-run the installer into the same `--bin-dir`, then refresh integrations:
 
-   ```bash
-   tkm init --yes
-   tkm doctor
-   tkm status
-   ```
+```bash
+tkm init --yes
+tkm doctor
+tkm status
+```
 
-   Reuse your original `--only`, `--home`, or `--no-shims` options if you customized initialization.
-   Restart your coding agent after these checks.
+---
 
-Updates replace all three executables. They keep your configuration and local database; you do
-not need to uninstall first. Read release notes for migration requirements and back up local data
-before an upgrade. There is no `tkm update` command or automatic updater. `tkm --version` reports
-the CLI version; `tkm doctor` checks daemon health after restart.
+## Per-agent setup
 
-## Use it in a project
-
-Open a terminal inside your project checkout. Preview the changes, then install using the
-offline preset:
+Initialize `tokenimum` from inside your project checkout. To start completely offline (no decision-model calls):
 
 ```bash
 tkm init --dry-run --preset offline
 tkm init --yes --preset offline
 tkm doctor
-tkm status
 ```
 
-`init` detects agent homes and shows which configuration files it will change. It installs the
-selected integrations and daemon service. Restart your coding agent after installation, then
-work normally in the project. `doctor` checks daemon and integration health; a failed check
-includes a diagnostic to investigate.
+Target a single host with `--only <host>` (e.g. `tkm init --yes --only claude --preset offline`):
 
-To select one agent, use its short name. For example, for an initialized Claude Code home:
+| Agent | `--only` name | Integration level | Notes |
+| --- | --- | --- | --- |
+| **Claude Code** | `claude` | Native hooks | Installs command hooks into `~/.claude/settings.json`; supports live injection, loop guard, and tool pruning |
+| **Codex CLI** | `codex` | Native hooks | Installs into `~/.codex/hooks.json`; open `/hooks` in Codex to trust the entries; pruning stays report-only |
+| **Antigravity (`agy`)** | `agy` | Native hooks | Installs into `~/.gemini/config/hooks.json`; `PostToolUse` falls back to transcript folding; pruning is report-only |
+| **Cursor** | `cursor` | Native hooks | Installs into `~/.cursor/hooks.json`; missing CLI events fall back to idle-fold |
+| **Kimi Code** | `kimi` | Native hooks (limited stdout) | Installs into `~/.kimi/config.toml`; facts reach Kimi via instructions block until stdout injection is supported upstream |
+| **DeepSeek harness (Codewhale)** | `deepseek` | Native hooks | Installs into Codewhale hook config with idle-fold fallback |
+| **opencode** | `opencode` | TypeScript plugin shim | Installs a minimal plugin in `~/.config/opencode/plugins/tokenimum.ts` forwarding to `tkm-hook` (pass `--no-shims` for `fold-only`) |
+| **Pi** | `pi` | TypeScript extension shim | Installs a minimal extension in `~/.pi/agent/extensions/tokenimum.ts` forwarding to `tkm-hook` (pass `--no-shims` for `fold-only`) |
+
+---
+
+## Configuration
+
+### Layers & files
+
+Configuration resolves in 7 layers (later wins):
+`Default < Preset < Global (~/.config/tokenimum/config.toml) < Repo (.tokenimum.toml) < RepoLocal (.tokenimum.local.toml) < Env < Flags`.
+
+Local data lives in `~/.local/share/tokenimum/tokenimum.db` (SQLite) and `~/.local/share/tokenimum/errors.log` (XDG directories supported). Inspect resolved values with:
 
 ```bash
-tkm init --yes --only claude --preset offline
-```
-
-Other names are `codex`, `agy`, `cursor`, `kimi`, `deepseek`, `opencode`, and `pi`.
-Use `tkm init --help` for custom agent homes and other installation options.
-
-### Inspect what it learned
-
-```bash
-tkm status
-tkm facts --brief
-tkm prune
 tkm config show --effective
-tkm export > tokenimum-state.json
 ```
 
-These commands report the current repository. A fresh installation may have no facts,
-proposals, or actions yet. `export` omits stored argument/output digests by default.
-
-After an action has been recorded, inspect its evidence:
-
-```bash
-tkm why last
-```
-
-If no action exists yet, this prints `no actions recorded yet` and exits 0. An unknown event ID exits 1.
-
-For a live view, run this in an interactive terminal; press `q` to quit:
-
-```bash
-tkm top
-```
-
-### Choose a preset
+### Presets
 
 | Preset | Behavior |
 | --- | --- |
-| `offline` | No decision-model requests; code evidence, deterministic rules, pruning proposals |
-| `observe` | Collect evidence and report proposals; suppress fact injection and use shadow loop decisions |
-| `balanced` | Default thresholds and evidence gates for facts, loop handling, and pruning |
-| `aggressive` | Lower fact-confirmation threshold and allow pruning application, subject to protection rules |
-
-To change the global preset:
+| `offline` | No decision-model network calls; code evidence, deterministic rules, and pruning proposals |
+| `observe` | Collects evidence and reports proposals; suppresses fact injection and uses shadow loop decisions |
+| `balanced` | Default thresholds and evidence gates for facts, loop guard, and pruning |
+| `aggressive` | Lower fact-confirmation threshold and allows pruning application (subject to protection rules) |
 
 ```bash
 tkm config preset offline
 ```
 
-### Context budget
-
-When enabled (`tkm features on context_budget`), `tkmd` tracks each session's latest context size (`input + cache_read + cache_write` tokens) and displays it in `tkm status` and `tkm top`. When a session crosses `context_budget.threshold_tokens`, `tkmd` writes a redacted Markdown + JSON state snapshot under `<data_dir>/context-state/`, steers the agent to update it and compact (or restart-with-state for orchestrator runs), and re-injects the state summary after compaction.
-
-| Key | Default | Description |
-| --- | --- | --- |
-| `features.context_budget` | `false` | Enable per-session context budget tracking and steering (live toggleable). |
-| `context_budget.threshold_tokens` | `100000` | Context token threshold before writing a state file and steering compaction. |
-| `context_budget.hysteresis_tokens` | `20000` | Token drop below threshold required to re-arm crossing detection. |
-| `context_budget.prepare_ratio` | `0.85` | Fraction of `threshold_tokens` at which hosts with native auto-compaction steer preparation. |
-
-For model-assisted decisions, run interactive setup and choose a key source, then select
-`balanced`. Setup can read `OPENROUTER_API_KEY`, reuse a key file, or accept hidden key entry.
-Model actions require their configured evidence and calibration gates; adding a key does not
-immediately authorize every action. Neither `observe` nor `balanced` is an offline preset.
-
-Release archives build `tkmd` with the `web` feature, but the dashboard stays off until you
-enable it, then restart the daemon so it reads the new value:
+### Feature toggles (`[features]`) & key settings
 
 ```bash
+tkm features list
+tkm features on context_budget
+tkm features off context_budget
 tkm config set ui.web.enabled true
 ```
 
-`tkm dashboard` then prints the local URL. If it still fails, its message names the one thing
-that is missing: the configuration flag, a daemon restart, or a `tkmd` built without `web`.
+Key settings:
+- `context_budget.threshold_tokens` (`100000`), `context_budget.hysteresis_tokens` (`20000`), `context_budget.prepare_ratio` (`0.85`)
+- `decide.provider` (`"cloudflare"` default, or `"openrouter"`), `decide.cloudflare.escalate_below` (`0.0`), `decide.budget_daily_usd` (`0.50`), `decide.budget_session_usd` (`0.02`)
+- `proxy.port` (`7879`), `keepalive.idle_limit` (`3h`), `keepalive.max_spend_ratio` (`0.5`)
+- `routing.hosts` (`[]`), `routing.pairs` (`["claude:claude-opus-5-5=claude-sonnet-5-5"]`), `routing.min_confidence` (`0.85`), `routing.timeout_ms` (`300`)
 
-### Configuration and local data
+### Cloudflare credentials (optional)
 
-On Linux, defaults are:
+By default (`decide.provider = "cloudflare"`), `tokenimum` uses Cloudflare Workers AI (`@cf/cloudflare/clef-flash`, with `@cf/cloudflare/clef` fallback on retryable errors). Missing credentials degrade cleanly to offline code-only rules.
 
-| Location | Purpose |
-| --- | --- |
-| `~/.config/tokenimum/config.toml` | User configuration |
-| `.tokenimum.toml` in your project | Shared project configuration |
-| `.tokenimum.local.toml` in your project | Local project overrides |
-| `~/.local/share/tokenimum/tokenimum.db` | SQLite evidence and session state |
-| `~/.local/share/tokenimum/errors.log` | Error log |
-
-XDG directory overrides are supported. Configuration layers run from defaults and presets to
-user, project, local-project, environment, and invocation flags. Some settings are restricted
-at project scope. `tkm config show --effective` shows the resolved values and their sources.
-
-Use `tkm features list` (or the `Features` pane in `tkm top`) to inspect and toggle `[features]`
-gates (`tkm features on|off <name> [--repo|--local]`):
-
-| Key | Default | Repo can enable | Purpose |
-| --- | --- | --- | --- |
-| `features.fact_injection` | `true` | yes | Inject learned facts and context into prompts |
-| `features.facts` | `true` | yes | Learn and update repository facts |
-| `features.loop_guard` | `true` | yes | Detect failure loops and inject redirects |
-| `features.prune` | `true` | yes | Collect tool evidence and propose pruning |
-| `features.decisions` | `true` | no | Send redacted digests to OpenRouter models |
-| `features.session_folding` | `true` | yes | Fold completed and idle session logs |
-| `features.ledger` | `true` | yes | Record token usage and priced costs |
-| `features.host_<name>` | `true` | yes | Enable each host (`claude`, `codex`, `agy`, `cursor`, `kimi`, `deepseek`, `opencode`, `pi`) |
-| `features.context_budget` | `false` | yes | Per-session context budgets (wired by #41) |
-| `features.model_routing` | `false` | no | Model tier routing (wired by #42) |
-| `features.cache_keepalive` | `false` | no | Cache keep-alive pings (wired by #40) |
-| `features.fact_extraction_model` | `false` | no | Extract repository facts from redacted evidence via Clairic (`decide.cloudflare.clairic_model`) |
-
-### Prompt-cache keep-alive (`tkm proxy`)
-
-`tkmd` includes an optional local pass-through proxy on `127.0.0.1` (`proxy.port`, default `7879`)
-for **Anthropic API-key logins only** (`ANTHROPIC_API_KEY` + `ANTHROPIC_BASE_URL`), disabled by
-default. See [ADR 0054](docs/adr/0054-cache-keepalive-terms.md) for terms, policy, and cost
-estimates.
-
-Opt in for Claude Code (requires an API-key login via `ANTHROPIC_API_KEY` in env or
-`~/.claude/settings.json` `env`, or `apiKeyHelper` in `settings.json`; `tkm proxy enable claude`
-refuses otherwise per [ADR 0054](docs/adr/0054-cache-keepalive-terms.md)):
+1. Copy your **Account ID** from **Cloudflare Dashboard → Workers AI**.
+2. Create an API token (**My Profile → API Tokens → Create Token**) with minimum permissions: **`Workers AI - Read`** and **`Workers AI - Edit`**.
+3. Save credentials in `~/.config/tokenimum/cloudflare.env` with mode `0600`:
 
 ```bash
-tkm proxy enable claude          # sets keepalive.hosts and env.ANTHROPIC_BASE_URL in ~/.claude/settings.json
-tkm features on cache_keepalive   # enables keep-alive pings (tkmd starts the proxy live)
-tkm proxy status                  # inspect per-session keep-alive state, pings, and savings
+install -m 600 /dev/null ~/.config/tokenimum/cloudflare.env
+cat <<'EOF' > ~/.config/tokenimum/cloudflare.env
+CLOUDFLARE_ACCOUNT_ID=your-account-id
+CLOUDFLARE_API_TOKEN=your-api-token
+EOF
 ```
 
-To revert:
+### Prompt-cache keep-alive & model routing (`tkm proxy`)
+
+Opt-in local pass-through proxy on `127.0.0.1:7879` for **Anthropic API-key logins only** (`ANTHROPIC_API_KEY` or `apiKeyHelper`). Subscription/OAuth logins are explicitly refused per [ADR 0054](docs/adr/0054-cache-keepalive-terms.md).
 
 ```bash
-tkm proxy disable claude          # removes ANTHROPIC_BASE_URL and keepalive.hosts (also reverted by tkm uninstall)
+tkm proxy enable claude
+tkm features on cache_keepalive
+tkm proxy status
 ```
 
-Risks and refusals:
-- **Daemon dependency:** While `ANTHROPIC_BASE_URL` points at `127.0.0.1:<port>`, Claude Code
-  requires `tkmd` to be running; stopping `tkmd` will cause API requests to fail until `tkmd` is
-  restarted or `tkm proxy disable claude` is run.
-- **Subscription/OAuth logins refused:** Claude.ai OAuth credentials must not be intermediated
-  ([ADR 0054](docs/adr/0054-cache-keepalive-terms.md)). `tkm proxy enable claude` refuses without
-  `ANTHROPIC_API_KEY` or `apiKeyHelper`. If an `Authorization: Bearer ...` request still reaches
-  the proxy, `tkmd` passes it through without caching or pinging, logs a warning, and flags
-  `subscription login detected: run tkm proxy disable claude` in `tkm proxy status`.
-- **Extended thinking skipped:** Requests with `thinking.type` `"enabled"` or `"adaptive"` are
-  skipped because changing thinking parameters invalidates the prompt cache.
-- **Configuration keys:** `proxy.port` (`7879`), `proxy.anthropic.upstream`
-  (`https://api.anthropic.com`), `keepalive.hosts` (`[]`, restricted from repo configs),
-  `keepalive.idle_limit` (`3h`), `keepalive.margin` (`30s`), and
-  `keepalive.max_spend_ratio` (`0.5`).
+---
 
-### Model routing (`features.model_routing`)
+## TUI (`tkm top`) & web dashboard
 
-When `features.model_routing` is enabled alongside `tkm proxy enable claude`, `tkmd` can route
-routine Anthropic API-key turns to a cheaper model (default `claude-opus-5-5` -> `claude-sonnet-5-5`)
-using Clef (`tkm-decide`) on a redacted turn digest:
+Run the interactive terminal monitor (7 panes: `Sessions`, `Decisions`, `Spend`, `Savings`, `Facts`, `Redirects`, `Features`; press `q` to quit, `Space` in `Features` to toggle):
 
 ```bash
-tkm proxy enable claude                   # requires ANTHROPIC_API_KEY or apiKeyHelper (ADR 0054)
-tkm config set routing.hosts '["claude"]' # explicit per-harness opt-in (restricted from repo configs)
-tkm features on model_routing             # enable live in tkmd
-tkm status                                # view routed turns and net estimated savings
+tkm top
 ```
 
-- **Conservative & cache-aware:** Refuses OAuth/Bearer logins, unknown models, `routing.always_strong`
-  roles (`orchestrator`, `conductor`, `pr-reviewer`, `planner`, `reviewer`, `plan_mode`,
-  `first_turn`), low-confidence/timed-out decisions (`< routing.min_confidence`, default `0.85`,
-  timeout `300` ms), and any turn where the cheap-model prompt-cache write exceeds the expected
-  saving. Once downgraded, sticky routing keeps consecutive routine turns on the cheap model.
-- **Configuration keys:** `routing.hosts` (`[]`, restricted), `routing.pairs`
-  (`["claude:claude-opus-5-5=claude-sonnet-5-5"]`, restricted), `routing.min_confidence` (`0.85`),
-  `routing.timeout_ms` (`300`), and `routing.always_strong`. See [ADR 0057](docs/adr/0057-model-routing.md).
+![tkm top terminal monitor](docs/images/tui-top.svg)
 
-Session state stays on your machine. If you enable decision models, tokenimum sends redacted
-summaries to OpenRouter. Review [data handling](SPEC.md#84-request-rules) before enabling them.
-superorchestrator and otherskill integrations are optional and activated when detected.
-
-### Uninstall integrations
-
-Stop the `tkmd` user service or detached process first. A running detached daemon prevents
-complete removal; the CLI reports how to stop it. Preview removal, then remove tokenimum-owned
-integration entries:
+Enable the local token-authenticated web dashboard (`127.0.0.1:7878`), restart `tkmd`, and print/open the URL:
 
 ```bash
-tkm uninstall --dry-run
-tkm uninstall
+tkm config set ui.web.enabled true
+tkm dashboard
 ```
 
-See `tkm uninstall --help` to limit removal to one host.
+![tokenimum web dashboard](docs/images/web-dashboard.svg)
+
+---
+
+## Privacy: what leaves the machine
+
+- **`offline` preset:** **Nothing** leaves the machine. All session folding, fact extraction, loop detection, and pruning run locally in SQLite.
+- **Decision models & Clairic (`decisions`, `fact_extraction_model`):** When enabled and credentials are present, `tokenimum` sends only **redacted, size-bounded digests** (`<= 16 KiB` for decisions, `<= 4 KiB` for model routing) to Cloudflare Workers AI (Zero Data Retention) or OpenRouter. Secrets, `.env` contents, credentials, and paths outside the repository are stripped by `tkm_decide::redact::Redactor` before any request is sent.
+- **Pass-through proxy (`cache_keepalive`, `model_routing`):** Only for explicitly opted-in Anthropic API-key sessions (`tkm proxy enable claude`). Requests are forwarded to `proxy.anthropic.upstream` (`https://api.anthropic.com`). Subscription/OAuth traffic is never proxied or rewritten.
+- **Local auditability:** Every action is recorded in SQLite (`tkm why last`, `tkm export`).
+
+---
 
 ## Benchmarks
 
-The [main-branch benchmark run from October 30, 2026](https://github.com/datamonsterr/tokenimum/actions/runs/41000421547)
-measured the following at commit `16ca349` on the former Namespace Linux XL runner:
+### Decision models: Cloudflare Clef vs OpenRouter Jev
 
-| Measurement | Result | Method |
-| --- | --- | --- |
-| Native hook → daemon round trip | p50 **1.609 ms**, p99 **1.880 ms** | 500 runs after 20 warmups; recorded Claude tool event; decisions disabled |
-| opencode shim round trip | p50 **7.702 ms**, p99 **9.833 ms** | Bun shim benchmark against a running daemon |
-| Pi shim round trip | p50 **6.464 ms**, p99 **7.668 ms** | Bun shim benchmark against a running daemon |
-| Daemon tool-event handling | **2.916–12.932 µs** | Three Criterion cases; excludes process startup |
-| Fold a Claude fixture session | **8.417 ms** | Criterion; synthetic fixture data |
-| Render a terminal-monitor pane | **0.086–0.398 ms** | Six Criterion cases |
+Measured on `fixtures/bench/sessions` (`n = 50` synthetic 1-turn sessions, 0% error rate across all three models; full report in [docs/reports/decisions-clef-vs-jev.md](docs/reports/decisions-clef-vs-jev.md)):
 
-These measure overhead on one runner, not token savings or live model latency. Results vary
-by hardware, session size, and host. CI enforces native-hook p50 below 3 ms and p99 below 10 ms,
-plus per-operation budgets and a 20% regression gate when a main baseline is available.
+| Model | Threshold | Accuracy | Cost / 1k decisions | p50 latency | p95 latency |
+| --- | --- | --- | --- | --- | --- |
+| `@cf/cloudflare/clef-flash` (default) | `0.85` | 48.0% (24/50) | **$0.018200** | **172 ms** | 652 ms |
+| `@cf/cloudflare/clef` | `0.85` | 48.0% (24/50) | $0.114946 | 254 ms | 562 ms |
+| `typesafe/jev-1.14-20261014` (OpenRouter) | `0.85` | 48.0% (24/50) | $0.023979 | 724 ms | 773 ms |
 
-Run the deterministic decision benchmark from this repository checkout, without an API key:
+> [!IMPORTANT]
+> **Honest note on synthetic fixtures:** `fixtures/bench/sessions` are 1-turn synthetic fixtures without actual failure loops in the digest, so all three models score 48.0% (`TP=0, TN=24`) at `t_stuck = 0.85`. `clef-flash` is the default because it is **24% cheaper** and **4.2x faster at p50** than `jev-1.14`. Real-session end-to-end agent benchmarks (`off` vs `context_budget` vs `all` on Codex `gpt-6.2`) are implemented in `feat/43-benchmark` and pending account provisioning in [#43](https://github.com/datamonsterr/tokenimum/issues/43).
+
+### Hook & daemon overhead
+
+From the [main-branch benchmark run](https://github.com/datamonsterr/tokenimum/actions/runs/41000421547) (`16ca349`, Linux XL runner):
+- **Native hook → daemon round trip:** p50 **1.609 ms**, p99 **1.880 ms** (500 runs, decisions disabled)
+- **opencode shim round trip:** p50 **7.702 ms**, p99 **9.833 ms**
+- **Pi shim round trip:** p50 **6.464 ms**, p99 **7.668 ms**
+- **Daemon tool-event handling:** **2.916–12.932 µs** (Criterion)
+
+Run the offline synthetic decision bench locally anytime:
 
 ```bash
 tkm replay --bench fixtures/bench
 ```
 
-The committed [decision report](docs/reports/m0-decision-bench.md) uses **synthetic model
-responses**. Its agreement, latency, and costs validate benchmark plumbing; they do not measure
-production models. No representative end-to-end token-saving percentage is available yet.
-The [replay benchmark plan](docs/plan/replay-benchmark.md) describes the controlled comparison.
+---
 
-For performance reproduction, use the repository's
-[Bench workflow](.github/workflows/bench.yml). Contributor builds, tests, and benchmarks run
-in GitHub Actions under the [contribution rules](CONTRIBUTING.md).
+## Comparison with related tools
 
-## Development and reference
+| Tool | Primary focus | Approach | Hosts |
+| --- | --- | --- | --- |
+| **tokenimum** | Cross-session learning, loop guard, pruning, context budget, keep-alive proxy & routing | Rust daemon + fast hooks + SQLite + optional Clef/Clairic decisions | 8 hosts (Claude, Codex, agy, Cursor, Kimi, Codewhale, opencode, Pi) |
+| **[microsoft/TokenEconomizer](https://github.com/microsoft/TokenEconomizer)** *(accessed 2026-12-02)* | Experience-driven cost control (micro-skills, tool pruning, failure-loop guard) | Python hooks + `claude -p` judge; reported 18.4%–30.9% cost reduction on SWE-bench | Claude Code, Codex, Copilot CLI, Pi |
+| **[ccusage](https://github.com/ryoppippi/ccusage)** *(accessed 2026-12-02)* | Local token usage & cost reporting (daily/weekly/monthly/5h blocks) | Node/Bun CLI reading local agent logs | Claude Code and other agent CLIs |
+| **[Claude Code `/cost` & auto-compact](https://code.claude.com/docs/en/costs)** *(accessed 2026-12-02)* | Built-in session cost readout and automatic history summarization near context limit | Built into Claude Code; default auto-compact triggers near full context window | Claude Code only |
+| **[rtk-ai/rtk](https://github.com/rtk-ai/rtk)** *(accessed 2026-12-02)* | Shell command output compression (60%–90% output reduction) | Deterministic Rust CLI proxy rewriting noisy command output | Shell-level across coding agents (orthogonal to `tokenimum`) |
 
-- [Specification](SPEC.md) and [architecture decisions](docs/adr/)
-- [Implementation status](docs/spec-conformance.md) and [delivery plan](docs/plan/EPICS.md)
-- [README verification record](docs/verified/readme.md)
-- `crates/tkm-cli`, `crates/tkm-hook`, `crates/tkmd`: CLI, hook client, daemon
-- `crates/tkm-core`, `crates/tkm-store`, `crates/tkm-hosts`: policies, storage, host adapters
-- `fixtures/`, `scripts/`: offline fixtures and validation tools
+---
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development rules, CI-only checks, unsafe-code/dependency policies, and [docs/verified/readme-commands.md](docs/verified/readme-commands.md) for the verified command log.
+
+---
 
 ## License
 
-[Apache-2.0](LICENSE). See [NOTICE](NOTICE) for attribution, including the
-microsoft/TokenEconomizer design origin.
+[Apache-2.0](LICENSE). See [NOTICE](NOTICE) for attribution, including the `microsoft/TokenEconomizer` design origin.
+
+---
+
+## Star history
+
+<a href="https://www.star-history.com/#datamonsterr/tokenimum&Date">
+  <img src="https://api.star-history.com/svg?repos=datamonsterr/tokenimum&type=Date" alt="Star History Chart" />
+</a>
