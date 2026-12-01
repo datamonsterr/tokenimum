@@ -71,6 +71,9 @@ All features live in the central registry (`tkm features list`) and can be toggl
 | `cache_keepalive` | `off` | Sends 1-token keep-alive pings via `tkm proxy` for idle Anthropic API-key sessions | **Yes** (re-sends session's last request to Anthropic upstream) |
 | `fact_extraction_model` | `off` | Uses Cloudflare `@cf/cloudflare/clairic` for typed fact extraction from session evidence ([#47](https://github.com/datamonsterr/tokenimum/issues/47)) | **Yes** (redacted evidence to Cloudflare Workers AI) |
 
+> [!IMPORTANT]
+> **New features are off by default:** `context_budget`, `model_routing`, `cache_keepalive` and `fact_extraction_model` stay off until you turn them on. `cache_keepalive` and `model_routing` work **only for Anthropic API-key logins** (`ANTHROPIC_API_KEY` or `apiKeyHelper`) and need an explicit `tkm proxy enable claude`. Claude Pro/Max and ChatGPT subscription logins are refused, as [ADR 0054](docs/adr/0054-cache-keepalive-terms.md) requires.
+
 > [!NOTE]
 > Features that spend money or send data off the machine (`decisions`, `model_routing`, `cache_keepalive`, `fact_extraction_model`) cannot be enabled by repository-local config files (`.tokenimum.toml`, `.tokenimum.local.toml`), though any repository config may turn them **off**.
 
@@ -264,6 +267,10 @@ tkm dashboard
 
 ## Benchmarks
 
+### Agent benchmark: features off vs on — pending ([#43](https://github.com/datamonsterr/tokenimum/issues/43))
+
+Results are **pending**. The harness (sandboxed Codex `gpt-6.2` runs on two accounts, arms `off` / `context_budget` / `all`, ≥3 runs per arm and task, hidden graders, leak scan, frozen task set) is in [#48](https://github.com/datamonsterr/tokenimum/pull/48) and waits for the second benchmark account. `cache_keepalive` and `model_routing` are N/A on Codex plan logins ([ADR 0054](docs/adr/0054-cache-keepalive-terms.md)). Until results are published, no saving or pass-rate claim is made for the new features.
+
 ### Decision models: Cloudflare Clef vs OpenRouter Jev
 
 Measured on `fixtures/bench/sessions` (`n = 50` synthetic 1-turn sessions, 0% error rate across all three models; full report in [docs/reports/decisions-clef-vs-jev.md](docs/reports/decisions-clef-vs-jev.md)):
@@ -275,7 +282,7 @@ Measured on `fixtures/bench/sessions` (`n = 50` synthetic 1-turn sessions, 0% er
 | `typesafe/jev-1.14-20261014` (OpenRouter) | `0.85` | 48.0% (24/50) | $0.023979 | 724 ms | 773 ms |
 
 > [!IMPORTANT]
-> **Honest note on synthetic fixtures:** `fixtures/bench/sessions` are 1-turn synthetic fixtures without actual failure loops in the digest, so all three models score 48.0% (`TP=0, TN=24`) at `t_stuck = 0.85`. `clef-flash` is the default because it is **24% cheaper** and **4.2x faster at p50** than `jev-1.14`. Real-session end-to-end agent benchmarks (`off` vs `context_budget` vs `all` on Codex `gpt-6.2`) are implemented in `feat/43-benchmark` and pending account provisioning in [#43](https://github.com/datamonsterr/tokenimum/issues/43).
+> **Honest note on synthetic fixtures:** `fixtures/bench/sessions` are 1-turn synthetic fixtures without actual failure loops in the digest, so all three models score 48.0% (`TP=0, TN=24`) at `t_stuck = 0.85`. `clef-flash` is the default because it is **24% cheaper** and **4.2x faster at p50** than `jev-1.14`.
 
 ### Hook & daemon overhead
 
