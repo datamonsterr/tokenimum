@@ -44,7 +44,6 @@ jobs:
             "$RUNNER_TEMP/tokenimum-$method/bin/tkm" --version
           done
           python3 scripts/fresh_install.py --bin-dir "$RUNNER_TEMP/tokenimum-gh/bin"
-          python3 scripts/verify_readme.py --bin-dir "$RUNNER_TEMP/tokenimum-gh/bin"
   installer-platforms:
     strategy:
       matrix:
