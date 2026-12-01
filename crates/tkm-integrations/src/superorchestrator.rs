@@ -344,7 +344,7 @@ impl SuperorchestratorEscalator {
                 let mut reader = BufReader::new(output);
                 write_message(
                     &mut input,
-                    &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"tokenimum","version":"0.0.0"}}}),
+                    &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"tokenimum","version":"0.1.0"}}}),
                 )?;
                 response(&mut reader, 1)?;
                 write_message(

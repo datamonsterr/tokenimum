@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 704 488" width="704" height="488" role="img" aria-label="tkm top (isolated session)">
+  <rect width="704" height="488" rx="10" fill="#0f172a"/>
+  <rect x="0" y="0" width="704" height="28" rx="10" fill="#1e293b"/>
+  <rect x="0" y="18" width="704" height="10" fill="#1e293b"/>
+  <circle cx="18" cy="14" r="5" fill="#ef4444"/>
+  <circle cx="36" cy="14" r="5" fill="#f59e0b"/>
+  <circle cx="54" cy="14" r="5" fill="#22c55e"/>
+  <text x="352" y="18" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" text-anchor="middle">tkm top (isolated session)</text>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13">
+    <text x="24.4" y="40" fill="#e2e8f0" xml:space="preserve">Sessions │ Decisions │ Spend │ Savings │ Facts │ Redirects │ Features</text>
+    <text x="16.0" y="58" fill="#e2e8f0" xml:space="preserve">┌Sessions──────────────────────────────────────────────────────────────────────┐</text>
+    <text x="16.0" y="76" fill="#e2e8f0" xml:space="preserve">│No active sessions. Start an agent session in a repository where `tkm init`   │</text>
+    <text x="16.0" y="94" fill="#e2e8f0" xml:space="preserve">│installed hooks.                                                              │</text>
+    <text x="16.0" y="112" fill="#e2e8f0" xml:space="preserve">│                                                                              │</text>
+    <text x="16.0" y="130" fill="#e2e8f0" xml:space="preserve">│                                                                              │</text>
+    <text x="16.0" y="148" fill="#e2e8f0" xml:space="preserve">│                                                                              │</text>
+    <text x="16.0" y="166" fill="#e2e8f0" xml:space="preserve">│                                                                              │</text>
+    <text x="16.0" y="184" fill="#e2e8f0" xml:space="preserve">│                                                                              │</text>
+    <text x="16.0" y="202" fill="#e2e8f0" xml:space="preserve">│                                                                              │</text>
+    <text x="16.0" y="220" fill="#e2e8f0" xml:space="preserve">│                                                                              │</text>
+    <text x="16.0" y="238" fill="#e2e8f0" xml:space="preserve">│                                                                              │</text>
+    <text x="16.0" y="256" fill="#e2e8f0" xml:space="preserve">│                                                                              │</text>
+    <text x="16.0" y="274" fill="#e2e8f0" xml:space="preserve">│                                                                              │</text>
+    <text x="16.0" y="292" fill="#e2e8f0" xml:space="preserve">│                                                                              │</text>
+    <text x="16.0" y="310" fill="#e2e8f0" xml:space="preserve">│                                                                              │</text>
+    <text x="16.0" y="328" fill="#e2e8f0" xml:space="preserve">│                                                                              │</text>
+    <text x="16.0" y="346" fill="#e2e8f0" xml:space="preserve">│                                                                              │</text>
+    <text x="16.0" y="364" fill="#e2e8f0" xml:space="preserve">│                                                                              │</text>
+    <text x="16.0" y="382" fill="#e2e8f0" xml:space="preserve">│                                                                              │</text>
+    <text x="16.0" y="400" fill="#e2e8f0" xml:space="preserve">│                                                                              │</text>
+    <text x="16.0" y="418" fill="#e2e8f0" xml:space="preserve">│                                                                              │</text>
+    <text x="16.0" y="436" fill="#e2e8f0" xml:space="preserve">└──────────────────────────────────────────────────────────────────────────────┘</text>
+    <text x="16.0" y="454" fill="#e2e8f0" xml:space="preserve">live | last: 20:55:04 UTC | ? help</text>
+  </g>
+</svg>

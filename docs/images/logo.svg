@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="tokenimum logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2dd4bf"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+  <rect x="4" y="4" width="120" height="120" rx="24" fill="none" stroke="#334155" stroke-width="2"/>
+  <!-- Three descending token bars representing token reduction & minimum waste -->
+  <rect x="26" y="34" width="76" height="14" rx="7" fill="#334155"/>
+  <rect x="26" y="34" width="52" height="14" rx="7" fill="url(#accent)" opacity="0.45"/>
+  <rect x="26" y="57" width="76" height="14" rx="7" fill="#334155"/>
+  <rect x="26" y="57" width="36" height="14" rx="7" fill="url(#accent)" opacity="0.72"/>
+  <rect x="26" y="80" width="76" height="14" rx="7" fill="#334155"/>
+  <rect x="26" y="80" width="20" height="14" rx="7" fill="url(#accent)"/>
+  <!-- Downward chevron indicating minimized token spend -->
+  <path d="M84 62 L94 72 L104 62" fill="none" stroke="url(#accent)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="94" y1="50" x2="94" y2="70" stroke="url(#accent)" stroke-width="5" stroke-linecap="round"/>
+</svg>
