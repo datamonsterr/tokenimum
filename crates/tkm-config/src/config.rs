@@ -438,6 +438,12 @@ fn build_registry() -> Vec<Key> {
             "20000",
             "Token drop below threshold required to re-arm context budget crossing."
         ),
+        key!(
+            "context_budget.prepare_ratio",
+            Kind::Float(0.0, 1.0),
+            "0.85",
+            "Fraction of threshold_tokens at which hosts with native auto-compaction steer state updates."
+        ),
         key!("ledger.enabled", Kind::Bool, "true", "Enable usage ledger."),
         key!(
             "decide.enabled",

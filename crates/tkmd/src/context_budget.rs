@@ -262,6 +262,28 @@ pub fn write_state_files(
     Ok(())
 }
 
+/// Returns whether `host` has a documented config-level auto-compaction threshold that
+/// `tkmd`/`tkm` synchronizes (Codex `model_auto_compact_token_limit`).
+#[must_use]
+pub const fn host_has_native_auto_compact(host: Host) -> bool {
+    matches!(host, Host::Codex)
+}
+
+/// Computes the effective steering threshold for `host`:
+/// `round(threshold_tokens * prepare_ratio)` for hosts with native auto-compaction,
+/// or `threshold_tokens` for hosts without.
+#[must_use]
+#[allow(clippy::cast_precision_loss, clippy::cast_sign_loss)]
+pub fn effective_steering_threshold(host: Host, cfg: crate::settings::ContextBudgetConfig) -> u64 {
+    if host_has_native_auto_compact(host) && cfg.threshold_tokens > 0 {
+        ((cfg.threshold_tokens as f64) * cfg.prepare_ratio)
+            .round()
+            .max(1.0) as u64
+    } else {
+        cfg.threshold_tokens
+    }
+}
+
 /// Returns whether `host` in `mode` has a proven live injection channel.
 #[must_use]
 pub const fn host_has_injection_channel(host: Host, mode: IntegrationMode) -> bool {
@@ -281,6 +303,28 @@ pub fn steering_message(
     threshold: u64,
     orchestrator_run_id: Option<&str>,
 ) -> String {
+    if host_has_native_auto_compact(host) {
+        return if let Some(run_id) = orchestrator_run_id {
+            format!(
+                "[tokenimum context budget] Compaction is imminent (context {tokens} tokens, auto-compact threshold {threshold}): \
+update {} now (goal, decisions, open tasks, key paths, verified facts) (JSON twin: {}). \
+Orchestrator run {run_id}: superorchestrator has no live restart-with-state API; \
+to restart with a fresh context instead of compacting, finish this turn and have the parent \
+call fork_agent or spawn_agent referencing {} in the prompt. Otherwise the host will auto-compact at {threshold} tokens.",
+                md_path.display(),
+                json_path.display(),
+                md_path.display(),
+            )
+        } else {
+            format!(
+                "[tokenimum context budget] Compaction is imminent (context {tokens} tokens, auto-compact threshold {threshold}): \
+update {} now (goal, decisions, open tasks, key paths, verified facts) (JSON twin: {}).",
+                md_path.display(),
+                json_path.display(),
+            )
+        };
+    }
+
     let user_line = match host {
         Host::Cursor => format!(
             "Action for user: start a new chat or compact with {}.",
@@ -379,6 +423,7 @@ impl Daemon {
 
         let now = self.clock.now_ms();
         let threshold = settings.context_budget.threshold_tokens;
+        let steer_threshold = effective_steering_threshold(input.host, settings.context_budget);
         let hysteresis = settings.context_budget.hysteresis_tokens;
         let enabled = settings.context_budget.enabled;
 
@@ -389,7 +434,9 @@ impl Daemon {
             };
             session.settings = settings.clone();
             let transition = if enabled {
-                session.context_budget.update(tokens, threshold, hysteresis)
+                session
+                    .context_budget
+                    .update(tokens, steer_threshold, hysteresis)
             } else {
                 session.context_budget.current_context_tokens = tokens;
                 BudgetTransition::None

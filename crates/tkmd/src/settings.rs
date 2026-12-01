@@ -50,7 +50,7 @@ pub struct HostSettings {
 }
 
 /// Context budget settings (`features.context_budget`, `context_budget.*`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ContextBudgetConfig {
     /// Master gate (`features.context_budget`).
     pub enabled: bool,
@@ -58,6 +58,8 @@ pub struct ContextBudgetConfig {
     pub threshold_tokens: u64,
     /// Hysteresis drop below `threshold_tokens` before re-arming.
     pub hysteresis_tokens: u64,
+    /// Fraction of `threshold_tokens` at which hosts with native auto-compaction steer preparation.
+    pub prepare_ratio: f64,
 }
 
 impl Default for ContextBudgetConfig {
@@ -66,6 +68,7 @@ impl Default for ContextBudgetConfig {
             enabled: false,
             threshold_tokens: 100_000,
             hysteresis_tokens: 20_000,
+            prepare_ratio: 0.85,
         }
     }
 }
@@ -381,6 +384,13 @@ impl Settings {
         }
         if let Some(v) = unsigned(config, "context_budget.hysteresis_tokens") {
             out.context_budget.hysteresis_tokens = v;
+        }
+        if let Some(v) = config.get_float("context_budget.prepare_ratio")
+            && v.is_finite()
+            && v > 0.0
+            && v <= 1.0
+        {
+            out.context_budget.prepare_ratio = v;
         }
         out
     }

@@ -168,6 +168,14 @@ fn remove(
         .map_err(state::adapter_error)?;
         reversible |= !report.changed_files.is_empty();
     }
+    if let Some(ac) = &metadata.auto_compact {
+        let changed = tkm_hosts::codex::restore_auto_compact_limit(&record.agent_home, ac, true)
+            .map_err(state::adapter_error)?;
+        reversible |= changed;
+        if changed {
+            writeln!(ctx.stdout, "  restore: {}", ac.path.display())?;
+        }
+    }
     let mut repos = Vec::new();
     for repo in &metadata.instructions_repos {
         let shared = all
@@ -223,6 +231,10 @@ fn remove(
     }
     for repo in repos {
         instructions::remove_from(repo, record.host, instructions::ApplyOptions::default())
+            .map_err(state::adapter_error)?;
+    }
+    if let Some(ac) = &metadata.auto_compact {
+        tkm_hosts::codex::restore_auto_compact_limit(&record.agent_home, ac, false)
             .map_err(state::adapter_error)?;
     }
     state::remove_empty_directories(&metadata.directories)?;

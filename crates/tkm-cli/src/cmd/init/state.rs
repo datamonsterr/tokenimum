@@ -33,6 +33,7 @@ pub(crate) struct Manifest {
     pub adapter: bool,
     pub skill: bool,
     pub service: Option<ServiceRecord>,
+    pub auto_compact: Option<tkm_hosts::codex::AutoCompactRecord>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

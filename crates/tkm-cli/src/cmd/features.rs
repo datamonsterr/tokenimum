@@ -87,6 +87,9 @@ pub fn run(ctx: &mut Ctx<'_>, args: &FeaturesArgs) -> Result<ExitCode, CliError>
             let mut file = ConfigFile::load(path, layer)?;
             file.set(feature.config_key, "true")?;
             file.save()?;
+            if feature.name == "context_budget" {
+                super::init::sync_context_budget_hosts(ctx)?;
+            }
         }
         FeaturesCommand::Off(toggle_args) => {
             let feature = resolve_feature(&toggle_args.name)?;
@@ -94,6 +97,9 @@ pub fn run(ctx: &mut Ctx<'_>, args: &FeaturesArgs) -> Result<ExitCode, CliError>
             let mut file = ConfigFile::load(path, layer)?;
             file.set(feature.config_key, "false")?;
             file.save()?;
+            if feature.name == "context_budget" {
+                super::init::sync_context_budget_hosts(ctx)?;
+            }
         }
     }
     Ok(ExitCode::SUCCESS)
