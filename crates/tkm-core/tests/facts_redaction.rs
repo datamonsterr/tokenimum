@@ -2,7 +2,7 @@
 //! Reporting redacts validated fact values before inserting them into trusted templates.
 #![forbid(unsafe_code)]
 
-use tkm_core::facts::{Candidate, Family, Params, Scope, render};
+use tkm_core::facts::{Candidate, FactSource, Family, Params, Scope, render};
 
 fn candidate(value: &str) -> Candidate {
     Candidate {
@@ -15,6 +15,7 @@ fn candidate(value: &str) -> Candidate {
         },
         scope: Scope::Neutral,
         evidence: Vec::new(),
+        source: FactSource::Deterministic,
     }
 }
 

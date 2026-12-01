@@ -42,6 +42,7 @@ fn example() -> (Session, FactsState) {
             },
             scope: Scope::Neutral,
             evidence: vec![],
+            source: tkm_core::facts::FactSource::default(),
         },
         life: lifecycle::Lifecycle::default(),
     };

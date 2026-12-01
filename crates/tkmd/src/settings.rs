@@ -185,6 +185,8 @@ pub struct Settings {
     pub inject: inject::Config,
     /// Whether repository facts are collected and injected.
     pub facts_enabled: bool,
+    /// Whether model-based fact extraction (`features.fact_extraction_model`) is enabled.
+    pub fact_extraction_model_enabled: bool,
     /// Whether session logs are folded into evidence.
     pub session_folding_enabled: bool,
     /// Whether session usage is recorded in the ledger.
@@ -247,6 +249,7 @@ impl Default for Settings {
                 memory: true,
             },
             facts_enabled: true,
+            fact_extraction_model_enabled: false,
             session_folding_enabled: true,
             ledger_enabled: true,
             cache_keepalive_enabled: false,
@@ -571,6 +574,9 @@ impl Settings {
                 .collect();
         }
         out.context_budget.enabled = config.get_bool("features.context_budget").unwrap_or(false);
+        out.fact_extraction_model_enabled = config
+            .get_bool("features.fact_extraction_model")
+            .unwrap_or(false);
         if let Some(v) = unsigned(config, "context_budget.threshold_tokens") {
             out.context_budget.threshold_tokens = v;
         }

@@ -70,10 +70,27 @@ pub fn run(ctx: &mut Ctx<'_>, args: &FactsArgs) -> Result<ExitCode, CliError> {
     for fact in facts {
         let claim = claim(&fact, &redactor);
         let id = report::line(&redactor.redact(&fact.fact_id));
+        let is_clairic = fact
+            .text_params
+            .get("source")
+            .and_then(serde_json::Value::as_str)
+            == Some("clairic");
         if args.brief {
-            writeln!(ctx.stdout, "{id}: {claim}")?;
+            if is_clairic {
+                writeln!(ctx.stdout, "{id} [clairic]: {claim}")?;
+            } else {
+                writeln!(ctx.stdout, "{id}: {claim}")?;
+            }
         } else {
-            writeln!(ctx.stdout, "{id} [{}]: {claim}", fact.state.as_str())?;
+            if is_clairic {
+                writeln!(
+                    ctx.stdout,
+                    "{id} [{}, clairic]: {claim}",
+                    fact.state.as_str()
+                )?;
+            } else {
+                writeln!(ctx.stdout, "{id} [{}]: {claim}", fact.state.as_str())?;
+            }
             writeln!(
                 ctx.stdout,
                 "  Evidence: {} confirmations, {} contradictions; fired {}/{} sessions; state changed {}",
@@ -106,6 +123,7 @@ pub(crate) fn claim(fact: &FactRecord, redactor: &Redactor) -> String {
             params,
             scope,
             evidence: Vec::new(),
+            source: tkm_core::facts::FactSource::default(),
         };
         let rendered =
             tkm_core::facts::render::claim_redacted(&candidate, |value| redactor.redact(value));

@@ -3,7 +3,7 @@
 //! Five code-only candidate detectors.
 
 use super::observe::{self, Intent, Observation, Observations, Outcome};
-use super::{Candidate, Evidence, Fact, Family, LabelRule, Params, Scope};
+use super::{Candidate, Evidence, Fact, FactSource, Family, LabelRule, Params, Scope};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn intent_name(intent: Intent) -> &'static str {
@@ -36,6 +36,7 @@ fn candidate(
             session_id: input.session_id.clone(),
             call_indices: calls,
         }],
+        source: FactSource::Deterministic,
     }
 }
 /// Tags parameters mentioning a host catalog's tool names as host-specific (SPEC 7.1).

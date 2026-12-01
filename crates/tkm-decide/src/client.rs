@@ -1,9 +1,10 @@
 //! Fail-open, budgeted Decisions client and injectable HTTP transport.
 use crate::{
     api::{
-        self, Answer, CloudflareParseError, CloudflareRequest, DecisionsRequest, DecisionsResponse,
-        Question, Usage, cloudflare_model_id, cloudflare_model_selector, decision_confidence,
-        parse_cloudflare_response,
+        self, Answer, ClairicAnswer, ClairicFieldSpec, ClairicRequest, CloudflareParseError,
+        CloudflareRequest, DecisionsRequest, DecisionsResponse, Question, Usage,
+        cloudflare_model_id, cloudflare_model_selector, decision_confidence,
+        parse_clairic_response, parse_cloudflare_response,
     },
     budget::{Budget, BudgetVerdict, DecisionRow, SpendLedger},
     cache::{DecisionCache, Purpose},
@@ -219,6 +220,45 @@ pub enum Outcome {
     /// Use the caller's deterministic implementation.
     CodeOnly(CodeOnlyReason),
 }
+
+/// Request to extract structured facts using Cloudflare Clairic.
+#[derive(Clone, Debug)]
+pub struct ExtractRequest {
+    /// Full local session identifier.
+    pub session_id: String,
+    /// Redacted, bounded UTF-8 session evidence.
+    pub state: String,
+    /// Typed extraction fields keyed by field name.
+    pub fields: BTreeMap<String, ClairicFieldSpec>,
+}
+
+/// Extracted Clairic answers and usage provenance.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClairicResult {
+    /// Actual response model version (`clairic-27b`).
+    pub model_version: String,
+    /// Requested configured model slug.
+    pub requested_model: String,
+    /// Extracted typed answers keyed by field name.
+    pub answers: BTreeMap<String, ClairicAnswer>,
+    /// Whether any generated answer or list was invalid or incomplete.
+    pub truncated: bool,
+    /// Token usage and computed USD cost.
+    pub usage: Usage,
+    /// Network elapsed time in milliseconds.
+    pub latency_ms: u64,
+}
+
+/// Fail-open result of a Clairic extraction call.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ClairicOutcome {
+    /// Validated extracted answers.
+    Extracted(ClairicResult),
+    /// No extraction; caller falls back to deterministic facts only.
+    NoDecision(NoDecisionReason),
+    /// Caller must use deterministic facts only (no key or budget exhausted).
+    CodeOnly(CodeOnlyReason),
+}
 /// Decisions client with injected transport, clock, and spend ledger.
 #[allow(clippy::module_name_repetitions)] // Public names follow the decision-client contract.
 pub struct DecisionClient<T: Transport, C: Clock, L: SpendLedger> {
@@ -415,17 +455,123 @@ impl<T: Transport, C: Clock, L: SpendLedger> DecisionClient<T, C, L> {
             .collect()
     }
 
+    /// Extract structured repository facts from redacted session evidence using Clairic.
+    ///
+    /// Obeys the same `enabled`, key, `max_state_bytes`, daily/session budget caps, timeout,
+    /// and spend ledger accounting as [`Self::decide`].
+    #[allow(clippy::needless_pass_by_value)] // The async operation owns its request until completion.
+    pub async fn extract_clairic(&self, req: ExtractRequest) -> ClairicOutcome {
+        if self.config.backend != DecideProvider::Cloudflare {
+            return ClairicOutcome::NoDecision(NoDecisionReason::Disabled);
+        }
+        if let Some(outcome) = self.gate_fields(&req.session_id, &req.state) {
+            return match outcome {
+                Outcome::NoDecision(r) => ClairicOutcome::NoDecision(r),
+                Outcome::CodeOnly(r) => ClairicOutcome::CodeOnly(r),
+                Outcome::Decision(_) => ClairicOutcome::NoDecision(NoDecisionReason::AllFailed),
+            };
+        }
+        if req.state.trim().is_empty() || req.fields.is_empty() {
+            return ClairicOutcome::NoDecision(NoDecisionReason::RequestRejected);
+        }
+        let Some(key) = self.key.as_ref() else {
+            return ClairicOutcome::CodeOnly(CodeOnlyReason::NoKey);
+        };
+        let model = &self.config.cloudflare.clairic_model;
+        let payload = ClairicRequest {
+            model: cloudflare_model_selector(model).into(),
+            state: req.state,
+            fields: req.fields,
+        };
+        let started = tokio::time::Instant::now();
+        let reply = match serde_json::to_string(&payload) {
+            Ok(body) => self.send_body(model, key, body).await,
+            Err(_) => Err(Failure::Serialization),
+        };
+        let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let field_names: Vec<String> = payload.fields.keys().cloned().collect();
+        let record_clairic = |model_version: Option<String>,
+                              input_tokens: u64,
+                              output_tokens: u64,
+                              cost_usd: Option<f64>,
+                              outcome: &str| {
+            self.ledger.record(DecisionRow {
+                ts_ms: self.clock.now_ms(),
+                session_id: req.session_id.clone(),
+                purpose: Purpose::FactExtraction,
+                requested_model: model.clone(),
+                model_version,
+                provider: Some("cloudflare".into()),
+                input_tokens,
+                output_tokens,
+                cost_usd,
+                latency_ms,
+                question_names: field_names.clone(),
+                outcome: outcome.into(),
+                cached: false,
+            });
+        };
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(failure) => {
+                record_clairic(None, 0, 0, None, &failure.reason());
+                return ClairicOutcome::NoDecision(NoDecisionReason::AllFailed);
+            }
+        };
+        if !(200..300).contains(&reply.status) {
+            record_clairic(None, 0, 0, None, &Failure::Http(reply.status).reason());
+            return ClairicOutcome::NoDecision(if is_non_retryable(reply.status) {
+                NoDecisionReason::RequestRejected
+            } else {
+                NoDecisionReason::AllFailed
+            });
+        }
+        let response = match parse_clairic_response(&reply.body, model) {
+            Ok(response) => response,
+            Err(CloudflareParseError::EnvelopeHttp(status)) => {
+                record_clairic(None, 0, 0, None, &Failure::Http(status).reason());
+                return ClairicOutcome::NoDecision(if is_non_retryable(status) {
+                    NoDecisionReason::RequestRejected
+                } else {
+                    NoDecisionReason::AllFailed
+                });
+            }
+            Err(CloudflareParseError::Unparsable) => {
+                record_clairic(None, 0, 0, None, &Failure::Unparsable.reason());
+                return ClairicOutcome::NoDecision(NoDecisionReason::AllFailed);
+            }
+        };
+        record_clairic(
+            Some(response.model.clone()),
+            response.usage.input_tokens,
+            response.usage.output_tokens,
+            response.usage.cost,
+            "ok",
+        );
+        ClairicOutcome::Extracted(ClairicResult {
+            model_version: response.model,
+            requested_model: model.clone(),
+            answers: response.answers,
+            truncated: response.truncated,
+            usage: response.usage,
+            latency_ms,
+        })
+    }
+
     fn gate(&self, req: &DecideRequest) -> Option<Outcome> {
+        self.gate_fields(&req.session_id, &req.state)
+    }
+    fn gate_fields(&self, session_id: &str, state: &str) -> Option<Outcome> {
         if !self.config.enabled {
             return Some(Outcome::NoDecision(NoDecisionReason::Disabled));
         }
         if self.key.is_none() {
             return Some(Outcome::CodeOnly(CodeOnlyReason::NoKey));
         }
-        if let Some(outcome) = self.budget_gate(req) {
+        if let Some(outcome) = self.budget_check(session_id) {
             return Some(outcome);
         }
-        if req.state.len() > self.config.max_state_bytes {
+        if state.len() > self.config.max_state_bytes {
             return Some(Outcome::NoDecision(NoDecisionReason::StateTooLarge));
         }
         if self.config.validate().is_err() {
@@ -434,9 +580,12 @@ impl<T: Transport, C: Clock, L: SpendLedger> DecisionClient<T, C, L> {
         None
     }
     fn budget_gate(&self, req: &DecideRequest) -> Option<Outcome> {
+        self.budget_check(&req.session_id)
+    }
+    fn budget_check(&self, session_id: &str) -> Option<Outcome> {
         match self
             .budget
-            .check(&self.ledger, self.clock.now_ms(), &req.session_id)
+            .check(&self.ledger, self.clock.now_ms(), session_id)
         {
             BudgetVerdict::Allowed => None,
             BudgetVerdict::OverDaily => Some(Outcome::CodeOnly(CodeOnlyReason::OverDaily)),
@@ -486,6 +635,14 @@ impl<T: Transport, C: Clock, L: SpendLedger> DecisionClient<T, C, L> {
                 serde_json::to_string(&request).map_err(|_| Failure::Serialization)?
             }
         };
+        self.send_body(model, key, body).await
+    }
+    async fn send_body(
+        &self,
+        model: &str,
+        key: &ApiKey,
+        body: String,
+    ) -> Result<HttpReply, Failure> {
         match tokio::time::timeout(
             Duration::from_millis(self.config.timeout_ms),
             self.transport.post_model_decision(key, model, body),

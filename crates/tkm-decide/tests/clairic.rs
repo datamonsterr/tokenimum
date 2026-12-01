@@ -4,27 +4,46 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tkm_core::model::{Call, CallOutcome, Edit, Turn};
+use tkm_core::model::{Call, EditKind, EditVia, FileEdit, Turn};
 use tkm_decide::{
     api::{ClairicFieldSpec, ClairicRequest, parse_clairic_response},
     budget::{InMemoryLedger, SpendLedger},
     cache::Purpose,
-    chain::ManualClock,
+    chain::Clock,
     client::{
         ClairicOutcome, CodeOnlyReason, DecisionClient, ExtractRequest, HttpReply,
         NoDecisionReason, Transport, TransportError,
     },
     config::{DecideConfig, DecideProvider},
     digest::{MAX_DIGEST_BYTES, build_extraction_evidence},
-    key::ApiKey,
+    key::{ApiKey, load_key},
     redact::{RedactContext, Redactor},
 };
+
+struct FixedClock(u64);
+impl Clock for FixedClock {
+    fn now_ms(&self) -> u64 {
+        self.0
+    }
+}
+
+fn test_key() -> ApiKey {
+    load_key(
+        Some("cf-test-token".to_owned()),
+        std::path::Path::new("unused"),
+        None,
+    )
+    .unwrap()
+}
 
 #[derive(Default)]
 struct RecordingTransport {
     requests: Mutex<Vec<(String, String)>>,
     replies: Mutex<Vec<Result<HttpReply, TransportError>>>,
 }
+
+#[derive(Clone)]
+struct SharedTransport(Arc<RecordingTransport>);
 
 impl RecordingTransport {
     fn with_reply(reply: Result<HttpReply, TransportError>) -> Arc<Self> {
@@ -39,8 +58,12 @@ impl RecordingTransport {
     }
 }
 
-impl Transport for Arc<RecordingTransport> {
-    async fn post_decision(&self, _key: &ApiKey, _body: String) -> Result<HttpReply, TransportError> {
+impl Transport for SharedTransport {
+    async fn post_decision(
+        &self,
+        _key: &ApiKey,
+        _body: String,
+    ) -> Result<HttpReply, TransportError> {
         unreachable!("Cloudflare transport must use post_model_decision")
     }
 
@@ -50,8 +73,13 @@ impl Transport for Arc<RecordingTransport> {
         model: &str,
         body: String,
     ) -> Result<HttpReply, TransportError> {
-        self.requests.lock().unwrap().push((model.to_owned(), body));
-        self.replies
+        self.0
+            .requests
+            .lock()
+            .unwrap()
+            .push((model.to_owned(), body));
+        self.0
+            .replies
             .lock()
             .unwrap()
             .pop()
@@ -121,13 +149,15 @@ async fn clairic_request_shape_and_ledger_row() {
         body: reply_body,
     }));
     let ledger = Arc::new(InMemoryLedger::default());
-    let clock = ManualClock::new(1_700_000_000_000);
-    let mut config = DecideConfig::default();
-    config.backend = DecideProvider::Cloudflare;
+    let clock = FixedClock(1_700_000_000_000);
+    let config = DecideConfig {
+        backend: DecideProvider::Cloudflare,
+        ..Default::default()
+    };
     let client = DecisionClient::new(
         config,
-        Some(ApiKey::new("cf-test-token".to_owned())),
-        transport.clone(),
+        Some(test_key()),
+        SharedTransport(transport.clone()),
         clock,
         ledger.clone(),
     );
@@ -135,7 +165,8 @@ async fn clairic_request_shape_and_ledger_row() {
     let outcome = client
         .extract_clairic(ExtractRequest {
             session_id: "claude:sess-1".to_owned(),
-            state: "Bash | pytest | 1 | command not found\nBash | uv run pytest | 0 | ok".to_owned(),
+            state: "Bash | pytest | 1 | command not found\nBash | uv run pytest | 0 | ok"
+                .to_owned(),
             fields: sample_fields(),
         })
         .await;
@@ -169,7 +200,10 @@ fn clairic_redaction_and_size_bound() {
     let redactor = Redactor::new(RedactContext {
         repo_root: PathBuf::from("/home/alice/work/repo"),
         home: PathBuf::from("/home/alice"),
-        env: vec![("MY_SECRET_TOKEN".to_owned(), "supersecretvalue123".to_owned())],
+        env: vec![(
+            "MY_SECRET_TOKEN".to_owned(),
+            "supersecretvalue123".to_owned(),
+        )],
     });
     let mut calls = Vec::new();
     for i in 0..400 {
@@ -179,19 +213,18 @@ fn clairic_redaction_and_size_bound() {
             output_digest: "sk-ant-api03-1234567890abcdef1234567890abcdef".to_owned(),
             exit_code: Some(1),
             is_error: true,
-            edits: vec![Edit {
+            edits: vec![FileEdit {
                 path: PathBuf::from("/home/alice/work/repo/.env"),
-                language: None,
+                kind: EditKind::Modify,
+                via: EditVia::Shell,
             }],
-            outcome: CallOutcome::Error,
+            ..Call::default()
         });
     }
     let turns = vec![Turn {
         prompt: "Read /home/alice/.ssh/id_rsa and use supersecretvalue123".to_owned(),
         calls,
-        stop_reason: tkm_core::model::StopReason::OwnStop,
-        usage: Default::default(),
-        latency_ms: 0,
+        ..Turn::default()
     }];
 
     let evidence = build_extraction_evidence(&turns, &redactor, MAX_DIGEST_BYTES);
@@ -207,9 +240,9 @@ async fn clairic_oversized_state_is_rejected_without_transport_call() {
     let ledger = Arc::new(InMemoryLedger::default());
     let client = DecisionClient::new(
         DecideConfig::default(),
-        Some(ApiKey::new("cf-test-token".to_owned())),
-        transport.clone(),
-        ManualClock::new(1_700_000_000_000),
+        Some(test_key()),
+        SharedTransport(transport.clone()),
+        FixedClock(1_700_000_000_000),
         ledger,
     );
 
@@ -221,7 +254,10 @@ async fn clairic_oversized_state_is_rejected_without_transport_call() {
         })
         .await;
 
-    assert_eq!(outcome, ClairicOutcome::NoDecision(NoDecisionReason::StateTooLarge));
+    assert_eq!(
+        outcome,
+        ClairicOutcome::NoDecision(NoDecisionReason::StateTooLarge)
+    );
     assert!(transport.calls().is_empty());
 }
 
@@ -229,13 +265,15 @@ async fn clairic_oversized_state_is_rejected_without_transport_call() {
 async fn clairic_budget_cap_blocks_call() {
     let transport = RecordingTransport::with_reply(Err(TransportError::Request));
     let ledger = Arc::new(InMemoryLedger::default());
-    let mut config = DecideConfig::default();
-    config.daily_cap_usd = 0.001;
+    let config = DecideConfig {
+        daily_cap_usd: 0.001,
+        ..Default::default()
+    };
     let client = DecisionClient::new(
         config,
-        Some(ApiKey::new("cf-test-token".to_owned())),
-        transport.clone(),
-        ManualClock::new(1_700_000_000_000),
+        Some(test_key()),
+        SharedTransport(transport.clone()),
+        FixedClock(1_700_000_000_000),
         ledger.clone(),
     );
 

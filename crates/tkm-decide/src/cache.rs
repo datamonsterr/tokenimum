@@ -21,6 +21,8 @@ pub enum Purpose {
     FactFilter,
     /// Judge contradictions of exercised repository facts.
     FactContradiction,
+    /// Extract structured repository facts via Clairic.
+    FactExtraction,
     /// Select the next corrective action.
     Redirect,
     /// Judge whether a proxy turn is routine enough to route to a cheaper model.
@@ -35,6 +37,7 @@ impl Purpose {
             Self::Relevance => "relevance",
             Self::FactFilter => "fact_filter",
             Self::FactContradiction => "fact_contradiction",
+            Self::FactExtraction => "fact_extraction",
             Self::Redirect => "redirect",
             Self::ModelRouting => "model_routing",
         }
@@ -46,7 +49,7 @@ impl Purpose {
             Self::Relevance => 600_000,
             Self::FactFilter => 86_400_000,
             Self::ModelRouting => 300_000,
-            Self::LoopGuard | Self::Redirect | Self::FactContradiction => 0,
+            Self::LoopGuard | Self::Redirect | Self::FactContradiction | Self::FactExtraction => 0,
         }
     }
 }

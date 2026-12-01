@@ -265,6 +265,7 @@ fn code_contradictions_apply_configured_recency_weight_despite_low_model_score()
             },
             scope: Scope::Neutral,
             evidence: Vec::new(),
+            source: FactSource::default(),
         };
         let state = FactsState {
             facts: BTreeMap::from([(
@@ -331,6 +332,7 @@ fn failure_of_the_recommended_form_is_always_a_code_contradiction() {
         },
         scope: Scope::Neutral,
         evidence: Vec::new(),
+        source: FactSource::default(),
     };
     let state = FactsState {
         facts: BTreeMap::from([(

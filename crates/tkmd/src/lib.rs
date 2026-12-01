@@ -24,6 +24,7 @@
 //! `session_start`/`prompt` read path; network access belongs to the decision worker.
 
 pub mod backing;
+pub mod clairic;
 pub mod clock;
 pub mod context_budget;
 pub mod daemon;

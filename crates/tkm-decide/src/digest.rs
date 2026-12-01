@@ -7,7 +7,7 @@ use crate::redact::{Redactor, is_dotenv_path};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 use std::path::Path;
-use tkm_core::model::Call;
+use tkm_core::model::{Call, Turn};
 /// Maximum digest length in bytes.
 pub const MAX_DIGEST_BYTES: usize = 16_384;
 /// Test results included in a digest.
@@ -137,4 +137,76 @@ fn call_line(call: &Call, redactor: &Redactor) -> String {
         .as_ref()
         .map_or_else(|| "?".to_owned(), ToString::to_string);
     format!("{tool} | {args_short} | {exit} | {error}\n")
+}
+
+/// Builds bounded, redacted session evidence for model-based fact extraction.
+///
+/// Includes redacted user prompts and chronological tool calls (commands, exits, and
+/// first-line/bounded outputs), scrubbing `.env` paths and secrets and truncating to
+/// `max_bytes` on a valid UTF-8 boundary.
+#[must_use]
+pub fn build_extraction_evidence(turns: &[Turn], redactor: &Redactor, max_bytes: usize) -> String {
+    let limit = max_bytes.min(MAX_DIGEST_BYTES);
+    let mut out = String::new();
+    for (idx, turn) in turns.iter().enumerate() {
+        let prompt: String = redactor.redact(&turn.prompt).chars().take(240).collect();
+        if !prompt.is_empty() {
+            let _ = writeln!(out, "turn {idx} prompt: {prompt}");
+        }
+        for call in &turn.calls {
+            let touches_dotenv = call.edits.iter().any(|edit| is_dotenv_path(&edit.path))
+                || call
+                    .args_digest
+                    .split(|c: char| {
+                        c.is_whitespace()
+                            || matches!(
+                                c,
+                                '"' | '\'' | ',' | ':' | '=' | ';' | '>' | '<' | '|' | '&' | '`'
+                            )
+                    })
+                    .any(|part| is_dotenv_path(Path::new(part)));
+            let tool: String = redactor.redact(&call.tool).chars().take(64).collect();
+            let args: String = if touches_dotenv {
+                "[dotenv]".into()
+            } else {
+                redactor
+                    .redact(&call.args_digest)
+                    .chars()
+                    .take(200)
+                    .collect()
+            };
+            let output: String = if touches_dotenv {
+                String::new()
+            } else {
+                redactor
+                    .redact(&call.output_digest)
+                    .lines()
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(200)
+                    .collect()
+            };
+            let exit = call
+                .exit_code
+                .as_ref()
+                .map_or_else(|| "?".to_owned(), ToString::to_string);
+            let _ = writeln!(out, "{tool} | {args} | {exit} | {output}");
+            if out.len() >= limit {
+                break;
+            }
+        }
+        if out.len() >= limit {
+            break;
+        }
+    }
+    if out.len() > limit {
+        let mut end = limit;
+        while !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
+    }
+    out
 }

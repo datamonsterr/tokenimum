@@ -13,6 +13,9 @@ Checked 2026-12-02 against the live Cloudflare Workers AI documentation.
 - Raw Clef JSON schemas:
   - <https://developers.cloudflare.com/workers-ai/models/clef/schema-input.json>
   - <https://developers.cloudflare.com/workers-ai/models/clef/schema-output.json>
+- Raw Clairic JSON schemas:
+  - <https://developers.cloudflare.com/workers-ai/models/clairic/schema-input.json>
+  - <https://developers.cloudflare.com/workers-ai/models/clairic/schema-output.json>
 
 ## REST `ai/run` endpoint
 
@@ -98,23 +101,83 @@ Note on `noul` confidence: `noul` answers return a single probability `p` in `[0
 
 ## Clairic request/response shape
 
-Model ID: `@cf/cloudflare/clairic` (27B, 65,536-token context window, preview).
+Model ID: `@cf/cloudflare/clairic` (27B, 65,536-token context window, 65,273-token prompt limit; input is never truncated and oversized requests are rejected).
 
-Request body:
+Request body (`schema-input.json`):
 ```json
 {
   "model": "clairic",
   "state": "<non-empty text>",
   "fields": {
-    "field_name": { "type": "text" }
+    "form_repairs": {
+      "type": "list",
+      "instructions": "Commands that failed and were repaired in this session.",
+      "max_items": 5,
+      "items": {
+        "type": "object",
+        "properties": {
+          "intent": { "type": "enum", "enum": ["run_tests", "run_build", "run_interpreter", "package_tool"] },
+          "bad_form": { "type": "text" },
+          "good_form": { "type": "text" }
+        }
+      }
+    },
+    "empty_vcs_probe": {
+      "type": "boolean",
+      "nullable": true,
+      "instructions": "True if git probes returned no refs beyond HEAD."
+    }
   }
 }
 ```
-Response body (`result`):
-- `model`: `"clairic-27b"`
-- `answers`: map of field name to typed extracted value with `p_null` and `confidence`
-- `truncated`: boolean
-- `usage`: `{ "state_tokens", "image_tokens", "schema_tokens", "input_tokens", "output_tokens", "passes" }`
+
+Important schema details (`schema-input.json`):
+- `model` must match `^(clairic|@cf/cloudflare/clairic)$`; the REST URL path uses `@cf/cloudflare/clairic`.
+- `fields` requires at least 1 entry (`minProperties: 1`); field and object property names must match `^[A-Za-z_][A-Za-z0-9_.\-]{0,63}$`.
+- Supported field `type` values: `text`, `number`, `compute`, `date`, `time`, `datetime`, `duration`, `boolean`, `enum`, `object`, `list`, `estimate`, `forecast`.
+- `list` fields require `items` (`"text"`, `"number"`, `"date"`, or `{"type": "object", "properties": {...}}`) and support `max_items`.
+- `object` properties support `text`, `number`, `boolean`, and `enum`.
+
+Response body (`schema-output.json`, inside Workers AI REST API `result` envelope):
+```json
+{
+  "result": {
+    "model": "clairic-27b",
+    "answers": {
+      "form_repairs": {
+        "type": "list",
+        "value": [{ "intent": "run_tests", "bad_form": "pytest", "good_form": "uv run pytest" }],
+        "valid": true,
+        "complete": true,
+        "p_null": 0.01,
+        "confidence": 0.92
+      },
+      "empty_vcs_probe": {
+        "type": "boolean",
+        "value": null,
+        "valid": true,
+        "complete": true,
+        "p_null": 0.85,
+        "confidence": 0.85
+      }
+    },
+    "truncated": false,
+    "usage": {
+      "state_tokens": 120,
+      "image_tokens": 0,
+      "schema_tokens": 85,
+      "input_tokens": 205,
+      "output_tokens": 24,
+      "passes": 1
+    }
+  },
+  "success": true,
+  "errors": [],
+  "messages": []
+}
+```
+- `truncated` is `true` when any generated answer or list is invalid or incomplete (input is never truncated).
+- `valid: false` sets `value: null` and `confidence: 0`.
 
 ## Pricing (Neurons → USD)
 

@@ -9,16 +9,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::*;
-use tkm_core::facts::{Candidate, FactSource, Family, Params, Scope, observe};
-use tkm_core::model::{Call, CallOutcome, Host, StopReason, Timestamp};
 use tkm_decide::api::{Answer, ClairicAnswer, Usage};
-use tkm_decide::client::{
-    ClairicOutcome, ClairicResult, DecideRequest, Decision, Outcome,
-};
+use tkm_decide::client::{ClairicOutcome, ClairicResult, DecideRequest, Decision, Outcome};
 use tkm_proto::EventKind;
-use tkmd::daemon::{Daemon, DaemonOptions};
 use tkmd::decider::{BoxFuture, Decider};
-use tkmd::settings::{FixedSettings, Settings};
+use tkmd::settings::Settings;
 
 struct ClairicTestDecider {
     clairic_calls: AtomicUsize,
@@ -99,15 +94,28 @@ impl Decider for ClairicTestDecider {
 
 fn transcript_file(dir: &Path, session_id: &str, commands: &[(&str, i32, &str)]) -> String {
     let path = dir.join(format!("{session_id}.jsonl"));
-    let mut lines = Vec::new();
-    for (cmd, exit, output) in commands {
+    let mut lines = vec![
+        serde_json::json!({
+            "type": "user",
+            "sessionId": session_id,
+            "cwd": "~/dev/example",
+            "message": {
+                "role": "user",
+                "content": "Run the project tests."
+            }
+        })
+        .to_string(),
+    ];
+    for (idx, (cmd, exit, output)) in commands.iter().enumerate() {
+        let call_id = format!("call_{idx}");
         let entry = serde_json::json!({
             "type": "assistant",
+            "sessionId": session_id,
             "message": {
                 "role": "assistant",
                 "content": [{
                     "type": "tool_use",
-                    "id": format!("call_{exit}_{}", lines.len()),
+                    "id": call_id,
                     "name": "Bash",
                     "input": { "command": cmd }
                 }]
@@ -116,11 +124,12 @@ fn transcript_file(dir: &Path, session_id: &str, commands: &[(&str, i32, &str)])
         lines.push(entry.to_string());
         let result = serde_json::json!({
             "type": "user",
+            "sessionId": session_id,
             "message": {
                 "role": "user",
                 "content": [{
                     "type": "tool_result",
-                    "tool_use_id": format!("call_{exit}_{}", lines.len() - 1),
+                    "tool_use_id": call_id,
                     "is_error": *exit != 0,
                     "content": format!("exit code {exit}\n{output}")
                 }]
@@ -130,20 +139,6 @@ fn transcript_file(dir: &Path, session_id: &str, commands: &[(&str, i32, &str)])
     }
     std::fs::write(&path, lines.join("\n")).unwrap();
     path.to_string_lossy().into_owned()
-}
-
-fn fold_session(daemon: &Daemon, transcript: &str, session_id: &str) {
-    let mut start = fixture("SessionStart");
-    start["session_id"] = serde_json::json!(session_id);
-    start["transcript_path"] = serde_json::json!(transcript);
-    let mut end = fixture("SessionEnd");
-    end["session_id"] = serde_json::json!(session_id);
-    end["transcript_path"] = serde_json::json!(transcript);
-    tokio::runtime::Handle::current().block_on(async {
-        daemon.handle(request(EventKind::SessionStart, start)).await;
-        daemon.handle(request(EventKind::SessionEnd, end)).await;
-        daemon.settle().await;
-    });
 }
 
 #[tokio::test]
@@ -164,15 +159,11 @@ async fn clairic_feature_off_makes_no_call() {
         0.9,
         0.95,
     );
-    let mut settings = Settings::default();
+    let settings = Settings::default();
     assert!(!settings.fact_extraction_model_enabled);
     let daemon = daemon_with(&env, settings, decider.clone());
 
-    let log = transcript_file(
-        env.dir.path(),
-        "sess-off",
-        &[("echo hello", 0, "hello")],
-    );
+    let log = transcript_file(env.dir.path(), "sess-off", &[("echo hello", 0, "hello")]);
     let mut start = fixture("SessionStart");
     start["session_id"] = serde_json::json!("sess-off");
     start["transcript_path"] = serde_json::json!(log);
@@ -202,8 +193,12 @@ async fn clairic_candidates_routed_through_fact_filter_and_never_bypass() {
     )]);
     // Filter rejects: stable = 0.05 < t_low (0.3)
     let decider = ClairicTestDecider::new(answers, 0.05, 0.95);
-    let mut settings = Settings::default();
-    settings.fact_extraction_model_enabled = true;
+    let settings = Settings {
+        fact_extraction_model_enabled: true,
+        shadow_days: 0,
+        shadow_turns: 0,
+        ..Default::default()
+    };
     let daemon = daemon_with(&env, settings, decider.clone());
     // Seed qualified calibration for fact_filter so thresholds apply
     let store = env.store();
@@ -213,15 +208,12 @@ async fn clairic_candidates_routed_through_fact_filter_and_never_bypass() {
             purpose: "fact_filter".into(),
             thresholds: serde_json::json!({"t_low": 0.3, "t_high": 0.8}),
             sample_count: 50,
-            updated_at: Timestamp(1),
+            precision: 0.95,
+            recall: 0.90,
         })
         .unwrap();
 
-    let log = transcript_file(
-        env.dir.path(),
-        "sess-reject",
-        &[("echo hello", 0, "hello")],
-    );
+    let log = transcript_file(env.dir.path(), "sess-reject", &[("echo hello", 0, "hello")]);
     let mut start = fixture("SessionStart");
     start["session_id"] = serde_json::json!("sess-reject");
     start["transcript_path"] = serde_json::json!(log);
@@ -237,7 +229,10 @@ async fn clairic_candidates_routed_through_fact_filter_and_never_bypass() {
     let facts = store
         .list_facts(&tkm_core::model::RepoKey(FIXTURE_REPO.into()), None)
         .unwrap();
-    assert!(facts.is_empty(), "rejected Clairic candidate must not be stored");
+    assert!(
+        facts.is_empty(),
+        "rejected Clairic candidate must not be stored"
+    );
 }
 
 #[tokio::test]
@@ -273,8 +268,12 @@ async fn clairic_dedupes_against_deterministic_facts_and_marks_source() {
         ),
     ]);
     let decider = ClairicTestDecider::new(answers, 0.9, 0.95);
-    let mut settings = Settings::default();
-    settings.fact_extraction_model_enabled = true;
+    let settings = Settings {
+        fact_extraction_model_enabled: true,
+        shadow_days: 0,
+        shadow_turns: 0,
+        ..Default::default()
+    };
     let daemon = daemon_with(&env, settings, decider.clone());
 
     let log = transcript_file(
@@ -308,14 +307,20 @@ async fn clairic_dedupes_against_deterministic_facts_and_marks_source() {
         Some("deterministic"),
         "deterministic fact must win dedupe over Clairic"
     );
-    assert_eq!(form_fact.confirmations, 1, "must not double-count confirmations");
+    assert_eq!(
+        form_fact.confirmations, 1,
+        "must not double-count confirmations"
+    );
 
     let boundary_fact = facts
         .iter()
         .find(|f| f.fact_id == "boundary:fetch_remote")
         .expect("Clairic-only boundary fact should be stored");
     assert_eq!(
-        boundary_fact.text_params.get("source").and_then(|v| v.as_str()),
+        boundary_fact
+            .text_params
+            .get("source")
+            .and_then(|v| v.as_str()),
         Some("clairic")
     );
 }

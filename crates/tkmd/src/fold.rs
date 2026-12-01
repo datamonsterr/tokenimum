@@ -13,14 +13,15 @@ use notify::{RecursiveMode, Watcher};
 use tkm_config::repo::repo_identity;
 use tkm_core::facts::lifecycle::{Lifecycle, Status};
 use tkm_core::facts::{
-    self, Candidate, Fact, FactEvent, FactEventKind, FactsState, Params, SessionEvidence,
+    self, Candidate, Fact, FactEvent, FactEventKind, FactSource, FactsState, Params,
+    SessionEvidence,
 };
 use tkm_core::model::{Host, RepoKey, StopReason, Timestamp};
 use tkm_core::prune::{self, PruneEvidence};
 use tkm_decide::api::{Answer, NoulCriteria, Question};
 use tkm_decide::cache::Purpose;
-use tkm_decide::client::{DecideRequest, Outcome};
-use tkm_decide::digest::{DigestInput, build_digest};
+use tkm_decide::client::{ClairicOutcome, DecideRequest, ExtractRequest, Outcome};
+use tkm_decide::digest::{DigestInput, build_digest, build_extraction_evidence};
 use tkm_decide::redact::{RedactContext, Redactor};
 use tkm_hosts::{HostAdapter, SessionSource};
 use tkm_proto::monitor::{FactNotice, MonitorMessage};
@@ -97,6 +98,11 @@ pub(crate) fn fact_from_record(record: &FactRecord) -> Option<Fact> {
         .and_then(serde_json::Value::as_u64)
         .and_then(|v| u32::try_from(v).ok())
         .unwrap_or(0);
+    let source = record
+        .text_params
+        .get("source")
+        .and_then(|v| serde_json::from_value::<FactSource>(v.clone()).ok())
+        .unwrap_or_default();
     let status = match record.state {
         FactState::Candidate => Status::Candidate,
         FactState::Active => Status::Active,
@@ -109,6 +115,7 @@ pub(crate) fn fact_from_record(record: &FactRecord) -> Option<Fact> {
             params,
             scope,
             evidence: Vec::new(),
+            source,
         },
         life: Lifecycle {
             status,
@@ -147,6 +154,7 @@ fn text_params(fact: &Fact) -> Option<serde_json::Value> {
     Some(serde_json::json!({
         "params": serde_json::to_value(&fact.candidate.params).ok()?,
         "contradiction_streak": fact.life.contradiction_streak,
+        "source": fact.candidate.source,
     }))
 }
 
@@ -242,18 +250,27 @@ fn prepare_fact_questions(
         home: PathBuf::new(),
         env: Vec::new(),
     });
-    fact_questions(session, state, injected, &redactor)
+    fact_questions(session, state, injected, &[], &redactor)
 }
 
 fn fact_questions(
     session: &tkm_core::model::Session,
     state: &FactsState,
     injected: &BTreeSet<String>,
+    extra_candidates: &[Candidate],
     redactor: &Redactor,
 ) -> (BTreeMap<String, Question>, BTreeMap<String, Question>) {
     let observations = facts::observe::observe(session);
     let mut filters = BTreeMap::new();
-    for candidate in facts::extract::extract(&observations) {
+    let deterministic = facts::extract::extract(&observations);
+    let deterministic_ids: BTreeSet<String> = deterministic.iter().map(|c| c.id.clone()).collect();
+    let all_candidates = deterministic.into_iter().chain(
+        extra_candidates
+            .iter()
+            .filter(|c| !deterministic_ids.contains(&c.id))
+            .cloned(),
+    );
+    for candidate in all_candidates {
         let claim = redactor.redact(&facts::render::claim(&candidate));
         for (prefix, instructions, yes, no) in [
             (
@@ -306,17 +323,7 @@ struct FoldDecider<'a> {
     runtime: tokio::runtime::Handle,
 }
 
-fn decide_facts(
-    store: &Store,
-    record: &SessionRecord,
-    session: &tkm_core::model::Session,
-    state: &FactsState,
-    job: &FoldJob,
-    context: &FoldDecider<'_>,
-) -> Option<facts::Decisions> {
-    if !job.settings.decide.enabled || !job.settings.facts_enabled {
-        return None;
-    }
+fn fold_redactor(job: &FoldJob, context: &FoldDecider<'_>) -> Redactor {
     let home = context
         .daemon
         .env
@@ -325,12 +332,95 @@ fn decide_facts(
         .find(|(k, _)| k == "HOME")
         .map(|(_, v)| PathBuf::from(v))
         .unwrap_or_default();
-    let redactor = Redactor::new(RedactContext {
+    Redactor::new(RedactContext {
         repo_root: job.cwd.clone(),
         home,
         env: context.daemon.env.clone(),
-    });
-    let (filters, contradictions) = fact_questions(session, state, &job.injected, &redactor);
+    })
+}
+
+fn extract_clairic_candidates(
+    store: &Store,
+    record: &SessionRecord,
+    session: &tkm_core::model::Session,
+    job: &FoldJob,
+    context: &FoldDecider<'_>,
+) -> Vec<Candidate> {
+    if !job.settings.fact_extraction_model_enabled
+        || !job.settings.decide.enabled
+        || !job.settings.facts_enabled
+    {
+        return Vec::new();
+    }
+    let redactor = fold_redactor(job, context);
+    let evidence = build_extraction_evidence(
+        &session.turns,
+        &redactor,
+        job.settings.decide.max_state_bytes,
+    );
+    if evidence.trim().is_empty() {
+        return Vec::new();
+    }
+    let fields = crate::clairic::clairic_fields();
+    let request = ExtractRequest {
+        session_id: format!("{}:{}", job.host.as_str(), job.key.session_id),
+        state: evidence.clone(),
+        fields: fields.clone(),
+    };
+    let ClairicOutcome::Extracted(extracted) = context
+        .runtime
+        .block_on(context.daemon.decider.extract_clairic(request))
+    else {
+        return Vec::new();
+    };
+    let now = i64::try_from(context.daemon.clock.now_ms()).unwrap_or(i64::MAX);
+    let item = tkm_store::NewDecision {
+        model: extracted.model_version.clone(),
+        purpose: Purpose::FactExtraction.as_str().into(),
+        questions: serde_json::to_value(&fields).unwrap_or_default(),
+        answers: serde_json::to_value(&extracted.answers).unwrap_or_default(),
+        cost_usd: extracted.usage.cost,
+        latency_ms: u32::try_from(extracted.latency_ms).unwrap_or(u32::MAX),
+        shadow: false,
+    };
+    let _ = store.insert_decision_with_context(
+        &item,
+        Some(Timestamp(now)),
+        Some(&job.repo),
+        Some(record.id),
+        Some(&evidence),
+    );
+    let observations = facts::observe::observe(session);
+    let deterministic_ids: BTreeSet<String> = facts::extract::extract(&observations)
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    crate::clairic::candidates_from_clairic(
+        &extracted.answers,
+        session.host,
+        &observations.tool_names,
+        &session.session_id,
+    )
+    .into_iter()
+    .filter(|c| !deterministic_ids.contains(&c.id))
+    .collect()
+}
+
+fn decide_facts(
+    store: &Store,
+    record: &SessionRecord,
+    session: &tkm_core::model::Session,
+    state: &FactsState,
+    extra_candidates: &[Candidate],
+    job: &FoldJob,
+    context: &FoldDecider<'_>,
+) -> Option<facts::Decisions> {
+    if !job.settings.decide.enabled || !job.settings.facts_enabled {
+        return None;
+    }
+    let redactor = fold_redactor(job, context);
+    let (filters, contradictions) =
+        fact_questions(session, state, &job.injected, extra_candidates, &redactor);
     let calls: Vec<_> = session
         .turns
         .iter()
@@ -645,17 +735,33 @@ fn fold_inner(
                 ));
             }
         }
-        let decisions =
-            context.and_then(|context| decide_facts(store, record, &session, &state, job, context));
+        let clairic_candidates = context
+            .map(|context| extract_clairic_candidates(store, record, &session, job, context))
+            .unwrap_or_default();
+        let decisions = context.and_then(|context| {
+            decide_facts(
+                store,
+                record,
+                &session,
+                &state,
+                &clairic_candidates,
+                job,
+                context,
+            )
+        });
         let mut result = replay_fold(&session, state.clone(), &job.injected, &job.settings.facts);
-        if decisions.is_some() {
+        if decisions.is_some() || !clairic_candidates.is_empty() {
             let evidence = SessionEvidence {
                 session: session.clone(),
                 injected_ids: job.injected.clone(),
                 decisions,
             };
-            (result.facts, result.events) =
-                facts::update(state.clone(), &evidence, &job.settings.facts);
+            (result.facts, result.events) = facts::update_with_candidates(
+                state.clone(),
+                &evidence,
+                &clairic_candidates,
+                &job.settings.facts,
+            );
         }
         label_decisions(
             store,
@@ -1392,6 +1498,7 @@ mod tests {
                 params,
                 scope: tkm_core::facts::Scope::Neutral,
                 evidence: Vec::new(),
+                source: FactSource::default(),
             },
             life: Lifecycle {
                 status: Status::Active,
@@ -1961,6 +2068,7 @@ mod label_tests {
                         },
                         scope: facts::Scope::Neutral,
                         evidence: vec![],
+                        source: FactSource::default(),
                     },
                     life: Lifecycle::default(),
                 },

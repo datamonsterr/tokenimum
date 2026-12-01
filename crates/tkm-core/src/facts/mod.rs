@@ -119,7 +119,17 @@ pub struct Evidence {
     /// Zero-based call indices across all turns, including non-shell calls.
     pub call_indices: Vec<usize>,
 }
-/// A code-extracted fact; parameters are revalidated before rendering.
+/// Provenance of an extracted fact candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FactSource {
+    /// Extracted by the five deterministic code detectors.
+    #[default]
+    Deterministic,
+    /// Extracted by the Cloudflare Clairic model from redacted session evidence.
+    Clairic,
+}
+/// A code- or model-extracted fact; parameters are revalidated before rendering.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Candidate {
     /// Deterministic family and parameter identity.
@@ -132,6 +142,9 @@ pub struct Candidate {
     pub scope: Scope,
     /// Source session and call references.
     pub evidence: Vec<Evidence>,
+    /// Provenance of this candidate (deterministic or model-extracted).
+    #[serde(default)]
+    pub source: FactSource,
 }
 /// Persistable fact with its lifecycle record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -236,8 +249,23 @@ pub fn exercised_ids(
 /// Code contradictions always count, independently of decision scores.
 #[must_use]
 pub fn update(
+    state: FactsState,
+    input: &SessionEvidence,
+    cfg: &FactsConfig,
+) -> (FactsState, Vec<FactEvent>) {
+    update_with_candidates(state, input, &[], cfg)
+}
+
+/// Folds a finished session with additional externally extracted candidates (e.g. Clairic).
+///
+/// External candidates are validated through `lint::validate`, deduped against deterministic
+/// candidates (deterministic wins), and routed through the exact same `fact_filter`,
+/// `fact_contradiction`, and lifecycle rules.
+#[must_use]
+pub fn update_with_candidates(
     mut state: FactsState,
     input: &SessionEvidence,
+    extra_candidates: &[Candidate],
     cfg: &FactsConfig,
 ) -> (FactsState, Vec<FactEvent>) {
     let key = session_key(&input.session);
@@ -246,7 +274,15 @@ pub fn update(
     }
     let digest = observe::observe(&input.session);
     let mut discovered = BTreeSet::new();
-    for candidate in extract::extract(&digest) {
+    let deterministic = extract::extract(&digest);
+    let deterministic_ids: BTreeSet<String> = deterministic.iter().map(|c| c.id.clone()).collect();
+    let candidates = deterministic.into_iter().chain(
+        extra_candidates
+            .iter()
+            .filter(|c| !deterministic_ids.contains(&c.id) && lint::validate(c))
+            .cloned(),
+    );
+    for candidate in candidates {
         if filter_verdict(input, &candidate.id) == FilterVerdict::Rejected {
             continue;
         }

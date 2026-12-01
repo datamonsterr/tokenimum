@@ -109,6 +109,12 @@ struct FactCounts {
     active: usize,
     candidates: usize,
     retired_last_7_days: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    model_extracted: usize,
+}
+#[allow(clippy::trivially_copy_pass_by_ref)] // Required signature for serde skip_serializing_if.
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 #[derive(Serialize)]
 struct LoopReport {
@@ -582,6 +588,16 @@ fn repo_report(
                 .iter()
                 .filter(|f| f.state == FactState::Retired && recent(f.state_changed_at))
                 .count(),
+            model_extracted: facts
+                .iter()
+                .filter(|f| {
+                    f.state != FactState::Retired
+                        && f.text_params
+                            .get("source")
+                            .and_then(serde_json::Value::as_str)
+                            == Some("clairic")
+                })
+                .count(),
         },
         loop_guard: LoopReport {
             mode: config.get_str("loop.mode").unwrap_or("off").into(),
@@ -739,11 +755,19 @@ fn render(report: &StatusReport) -> String {
             );
         }
         let f = &repo.facts;
-        let _ = writeln!(
-            text,
-            "  Facts: {} active, {} candidates, {} retired in last 7 days",
-            f.active, f.candidates, f.retired_last_7_days
-        );
+        if f.model_extracted > 0 {
+            let _ = writeln!(
+                text,
+                "  Facts: {} active, {} candidates, {} retired in last 7 days ({} model-extracted)",
+                f.active, f.candidates, f.retired_last_7_days, f.model_extracted
+            );
+        } else {
+            let _ = writeln!(
+                text,
+                "  Facts: {} active, {} candidates, {} retired in last 7 days",
+                f.active, f.candidates, f.retired_last_7_days
+            );
+        }
         let l = &repo.loop_guard;
         let envelopes = l
             .envelopes
@@ -893,6 +917,7 @@ mod tests {
                     active: 0,
                     candidates: 0,
                     retired_last_7_days: 0,
+                    model_extracted: 0,
                 },
                 loop_guard: LoopReport {
                     mode: "shadow".into(),

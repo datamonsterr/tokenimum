@@ -288,24 +288,15 @@ fn workers_ai_status(code: u64) -> u16 {
     }
 }
 
-/// Unwrap a Workers AI REST API envelope (or unwrapped compatible response) into a
-/// [`DecisionsResponse`], filling `provider` and computed `usage.cost` when absent.
-///
-/// # Errors
-/// Returns [`CloudflareParseError::EnvelopeHttp`] when `success` is `false` or
-/// [`CloudflareParseError::Unparsable`] when the payload cannot be decoded.
-pub fn parse_cloudflare_response(
-    body: &str,
-    requested_model: &str,
-) -> Result<DecisionsResponse, CloudflareParseError> {
+fn unwrap_cloudflare_envelope(body: &str) -> Result<serde_json::Value, CloudflareParseError> {
     let mut data: serde_json::Value =
         serde_json::from_str(body).map_err(|_| CloudflareParseError::Unparsable)?;
-    let inner = match data.get("success").and_then(serde_json::Value::as_bool) {
+    match data.get("success").and_then(serde_json::Value::as_bool) {
         Some(true) => data
             .get_mut("result")
             .filter(|v| v.is_object())
             .map(serde_json::Value::take)
-            .ok_or(CloudflareParseError::Unparsable)?,
+            .ok_or(CloudflareParseError::Unparsable),
         Some(false) => {
             let status = data
                 .get("errors")
@@ -316,22 +307,130 @@ pub fn parse_cloudflare_response(
                 .map(workers_ai_status)
                 .min_by_key(|&s| !matches!(s, 401 | 403 | 400))
                 .unwrap_or(502);
-            return Err(CloudflareParseError::EnvelopeHttp(status));
+            Err(CloudflareParseError::EnvelopeHttp(status))
         }
         None if data.get("result").is_none()
             && data
                 .get("answers")
                 .is_some_and(serde_json::Value::is_object) =>
         {
-            data
+            Ok(data)
         }
-        None => return Err(CloudflareParseError::Unparsable),
-    };
+        None => Err(CloudflareParseError::Unparsable),
+    }
+}
+
+/// Unwrap a Workers AI REST API envelope (or unwrapped compatible response) into a
+/// [`DecisionsResponse`], filling `provider` and computed `usage.cost` when absent.
+///
+/// # Errors
+/// Returns [`CloudflareParseError::EnvelopeHttp`] when `success` is `false` or
+/// [`CloudflareParseError::Unparsable`] when the payload cannot be decoded.
+pub fn parse_cloudflare_response(
+    body: &str,
+    requested_model: &str,
+) -> Result<DecisionsResponse, CloudflareParseError> {
+    let inner = unwrap_cloudflare_envelope(body)?;
     let mut response: DecisionsResponse =
         serde_json::from_value(inner).map_err(|_| CloudflareParseError::Unparsable)?;
     if response.provider.is_none() {
         response.provider = Some("cloudflare".into());
     }
+    if response.usage.cost.is_none() {
+        response.usage.cost =
+            crate::pricing::cloudflare_cost_usd(requested_model, response.usage.input_tokens);
+    }
+    Ok(response)
+}
+
+/// Typed field specification for a Cloudflare Clairic extraction request.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClairicFieldSpec {
+    /// Clairic field type (`text`, `number`, `boolean`, `enum`, `object`, `list`, etc.).
+    #[serde(rename = "type")]
+    pub field_type: String,
+    /// Optional extraction instructions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// Whether `null` is allowed (defaults to `true` on the API).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nullable: Option<bool>,
+    /// Item specification for `list` fields (`"text"`, `"number"`, `"date"`, or object spec).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub items: Option<serde_json::Value>,
+    /// Maximum number of items for `list` fields.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_items: Option<u32>,
+    /// Property specifications for `object` fields.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub properties: Option<BTreeMap<String, serde_json::Value>>,
+    /// Allowed values for `enum` (or constrained `text`/`number`/`list`) fields.
+    #[serde(rename = "enum", skip_serializing_if = "Option::is_none")]
+    pub enum_values: Option<Vec<String>>,
+    /// Regular expression constraint for `text` fields.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+}
+
+/// Cloudflare Workers AI Clairic extraction request payload.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClairicRequest {
+    /// Model selector (`"clairic"` or `"@cf/cloudflare/clairic"`).
+    pub model: String,
+    /// Non-empty, redacted text evidence.
+    pub state: String,
+    /// Typed extraction fields keyed by field name.
+    pub fields: BTreeMap<String, ClairicFieldSpec>,
+}
+
+/// One extracted field answer from a Clairic response.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClairicAnswer {
+    /// Field type echoed by Clairic.
+    #[serde(rename = "type")]
+    pub field_type: String,
+    /// Extracted JSON value, or `null` when undetermined or invalid.
+    pub value: serde_json::Value,
+    /// Whether the generated value satisfied the field schema.
+    #[serde(default)]
+    pub valid: Option<bool>,
+    /// Whether generation terminated normally.
+    #[serde(default)]
+    pub complete: Option<bool>,
+    /// Probability that the field is null in the input.
+    #[serde(default)]
+    pub p_null: Option<f64>,
+    /// Model confidence in the returned value.
+    #[serde(default)]
+    pub confidence: Option<f64>,
+}
+
+/// Unwrapped Cloudflare Workers AI Clairic response.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClairicResponse {
+    /// Actual model identifier (always `"clairic-27b"`).
+    pub model: String,
+    /// Extracted answers keyed by field name.
+    pub answers: BTreeMap<String, ClairicAnswer>,
+    /// Whether any generated answer or list was invalid or incomplete.
+    #[serde(default)]
+    pub truncated: bool,
+    /// Token usage metadata.
+    pub usage: Usage,
+}
+
+/// Unwrap a Workers AI REST API envelope into a [`ClairicResponse`], filling `usage.cost`.
+///
+/// # Errors
+/// Returns [`CloudflareParseError::EnvelopeHttp`] when `success` is `false` or
+/// [`CloudflareParseError::Unparsable`] when the payload cannot be decoded.
+pub fn parse_clairic_response(
+    body: &str,
+    requested_model: &str,
+) -> Result<ClairicResponse, CloudflareParseError> {
+    let inner = unwrap_cloudflare_envelope(body)?;
+    let mut response: ClairicResponse =
+        serde_json::from_value(inner).map_err(|_| CloudflareParseError::Unparsable)?;
     if response.usage.cost.is_none() {
         response.usage.cost =
             crate::pricing::cloudflare_cost_usd(requested_model, response.usage.input_tokens);

@@ -11,7 +11,8 @@ use tkm_decide::calibrate::{
     CalibrationKey, CalibrationStore, MIN_LABELS, Thresholds, precision_target,
 };
 use tkm_decide::client::{
-    DecideRequest, DecisionClient, HttpTransport, NoDecisionReason, Outcome, Transport,
+    ClairicOutcome, DecideRequest, DecisionClient, ExtractRequest, HttpTransport, NoDecisionReason,
+    Outcome, Transport,
 };
 use tkm_decide::config::{DecideConfig, DecideProvider};
 use tkm_decide::key::{ApiKey, CloudflareCredentials};
@@ -28,6 +29,10 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub trait Decider: Send + Sync {
     /// Runs one batched decision request. Never fails: failures are outcomes.
     fn decide(&self, request: DecideRequest) -> BoxFuture<'_, Outcome>;
+    /// Extracts structured repository facts using Clairic. Never fails: failures are outcomes.
+    fn extract_clairic(&self, _request: ExtractRequest) -> BoxFuture<'_, ClairicOutcome> {
+        Box::pin(async { ClairicOutcome::NoDecision(NoDecisionReason::Disabled) })
+    }
     /// Runs two independent models concurrently for consensus consumers. An implementation
     /// without agreement support fails open; a single answer never supplies both votes.
     fn decide_agreement(&self, _request: DecideRequest) -> BoxFuture<'_, (Outcome, Outcome)> {
@@ -104,6 +109,9 @@ impl<T: Transport, C: crate::clock::Clock> ClientDecider<T, C> {
 impl<T: Transport + 'static, C: crate::clock::Clock + 'static> Decider for ClientDecider<T, C> {
     fn decide(&self, request: DecideRequest) -> BoxFuture<'_, Outcome> {
         Box::pin(async move { self.client.decide(request).await })
+    }
+    fn extract_clairic(&self, request: ExtractRequest) -> BoxFuture<'_, ClairicOutcome> {
+        Box::pin(async move { self.client.extract_clairic(request).await })
     }
     fn decide_agreement(&self, request: DecideRequest) -> BoxFuture<'_, (Outcome, Outcome)> {
         Box::pin(async move { self.client.decide_agreement(request).await })
