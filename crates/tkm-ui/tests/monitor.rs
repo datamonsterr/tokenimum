@@ -600,7 +600,7 @@ fn snapshot_retains_current_facts_and_recent_ledger_and_retirements() {
         .unwrap();
     }
     for i in 0..1005 {
-        conn.execute("INSERT INTO sessions VALUES (?1,'claude','home',?2,'repo','/repo',?1,?1,'folded',0,'full')", rusqlite::params![i + 1, format!("s-{i}")]).unwrap();
+        conn.execute("INSERT INTO sessions (id, host, agent_home, session_id, repo_key, cwd, started_at, ended_at, fold_status, shadow, integration_level) VALUES (?1,'claude','home',?2,'repo','/repo',?1,?1,'folded',0,'full')", rusqlite::params![i + 1, format!("s-{i}")]).unwrap();
         conn.execute(
             "INSERT INTO ledger VALUES (?1,0,0,0,0,?2,0,0,0,?2)",
             rusqlite::params![i + 1, f64::from(i)],
