@@ -93,7 +93,13 @@ pub fn run(ctx: &mut Ctx<'_>, args: &InitArgs) -> Result<ExitCode, CliError> {
                 continue;
             }
         };
-        let mode = if stored_fallback(ctx, host)? {
+        // A doctor fallback caused by missing hooks must not stop init from installing them:
+        // when the configured mode would change files, the stored fallback is not honoured.
+        let mode = if mode != IntegrationMode::FoldOnly
+            && stored_fallback(ctx, host)?
+            && !target(ctx, &registry, host, home.clone(), mode)
+                .is_ok_and(|planned| planned.adapter_changed)
+        {
             IntegrationMode::FoldOnly
         } else {
             mode

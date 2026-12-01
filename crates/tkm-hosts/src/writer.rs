@@ -380,42 +380,99 @@ fn shell_words(command: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
-/// Recognizes tokenimum handlers for this host, in exec or simple shell form.
+/// How a recognised tokenimum handler is spelled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandlerOwnership {
+    /// True when the handler reaches `tkm-hook` through a wrapper (`agent-hook tokenimum ...`).
+    pub wrapped: bool,
+    /// Value of `--event`, when present.
+    pub event: Option<String>,
+}
+
+fn command_words(handler: &Value) -> Option<(String, Vec<String>)> {
+    let command = handler.get("command").and_then(Value::as_str)?;
+    if let Some(args) = handler.get("args") {
+        let args = args
+            .as_array()?
+            .iter()
+            .map(|arg| arg.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()?;
+        Some((command.to_owned(), args))
+    } else {
+        let words = shell_words(command)?;
+        let (program, args) = words.split_first()?;
+        Some((program.clone(), args.to_vec()))
+    }
+}
+
+/// Decides whether `handler` is a tokenimum hook for `host`, and in which form.
 ///
-/// The command's program basename must be exactly `tkm-hook`, and its argument
-/// vector must contain the adjacent pair `--host`, `host`. Complex shell programs
-/// are conservatively treated as foreign.
+/// This is the single ownership rule shared by doctor, init and uninstall. Accepted forms, in
+/// exec (`command` + `args`) or simple shell form:
+/// - plain: the program basename is exactly `tkm-hook` and its arguments contain the adjacent
+///   pair `--host <host>`; and
+/// - wrapped: any other program (such as `agent-hook`) whose FIRST argument is `tokenimum`,
+///   immediately followed by `--host <host> --event <event>`.
+///
+/// `tokenimum` appearing elsewhere in the arguments, or a missing `--event`, never qualifies a
+/// wrapper. Complex shell programs are conservatively treated as foreign.
+#[must_use]
+pub fn classify_handler(handler: &Value, host: &str) -> Option<HandlerOwnership> {
+    let (program, args) = command_words(handler)?;
+    let plain = Path::new(&program)
+        .file_name()
+        .is_some_and(|name| name == "tkm-hook");
+    if plain {
+        args.windows(2)
+            .any(|pair| pair[0] == "--host" && pair[1] == host)
+            .then(|| HandlerOwnership {
+                wrapped: false,
+                event: args
+                    .windows(2)
+                    .find(|pair| pair[0] == "--event")
+                    .map(|pair| pair[1].clone()),
+            })
+    } else {
+        match args.as_slice() {
+            [first, flag_host, name, flag_event, event, ..]
+                if first == "tokenimum"
+                    && flag_host == "--host"
+                    && name == host
+                    && flag_event == "--event" =>
+            {
+                Some(HandlerOwnership {
+                    wrapped: true,
+                    event: Some(event.clone()),
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Recognizes tokenimum handlers for this host; see [`classify_handler`] for accepted forms.
 #[must_use]
 pub fn owns_handler(handler: &Value, host: &str) -> bool {
-    let Some(command) = handler.get("command").and_then(Value::as_str) else {
-        return false;
-    };
-    let (program, args) = if let Some(args) = handler.get("args") {
-        let Some(args) = args.as_array() else {
-            return false;
-        };
-        let Some(args) = args.iter().map(Value::as_str).collect::<Option<Vec<_>>>() else {
-            return false;
-        };
-        (
-            command.to_owned(),
-            args.into_iter().map(str::to_owned).collect::<Vec<_>>(),
-        )
-    } else {
-        let Some(words) = shell_words(command) else {
-            return false;
-        };
-        let Some((program, args)) = words.split_first() else {
-            return false;
-        };
-        (program.clone(), args.to_vec())
-    };
-    Path::new(&program)
-        .file_name()
-        .is_some_and(|name| name == "tkm-hook")
-        && args
-            .windows(2)
-            .any(|pair| pair[0] == "--host" && pair[1] == host)
+    classify_handler(handler, host).is_some()
+}
+
+/// Handlers inside a group (`{"hooks":[...]}`), or the entry itself when it is a bare handler.
+fn entry_handlers(entry: &Value) -> Vec<&Value> {
+    match entry.get("hooks").and_then(Value::as_array) {
+        Some(handlers) => handlers.iter().collect(),
+        None => vec![entry],
+    }
+}
+
+/// True when every handler of `entry` is a wrapped tokenimum hook for `event`; such an entry is
+/// already installed and must be left byte-for-byte alone.
+fn wrapped_for_event(entry: &Value, host: &str, event: &str) -> bool {
+    let handlers = entry_handlers(entry);
+    !handlers.is_empty()
+        && handlers.into_iter().all(|handler| {
+            classify_handler(handler, host)
+                .is_some_and(|owned| owned.wrapped && owned.event.as_deref() == Some(event))
+        })
 }
 
 fn owns_group(group: &Value, host: &str) -> bool {
@@ -473,7 +530,9 @@ fn install_text(original: &str, host: &str, specs: &[HookSpec]) -> Result<String
         for (index, node) in event.elements.iter().enumerate() {
             let value: Value = serde_json::from_str(&text[node.range.clone()])?;
             if owns_group(&value, host) {
-                if value == desired && !keep {
+                if (value == desired || wrapped_for_event(&value, host, spec.kind.as_str()))
+                    && !keep
+                {
                     keep = true;
                 } else {
                     remove.push(index);
@@ -826,6 +885,91 @@ pub fn install_member(
     })
 }
 
+fn merge_event(existing: &mut Vec<Value>, desired: &[Value], host: &str) {
+    for handler in desired {
+        let event = classify_handler(handler, host).and_then(|owned| owned.event);
+        let mut satisfied = false;
+        existing.retain(|entry| {
+            if !satisfied
+                && (entry == handler
+                    || event
+                        .as_deref()
+                        .is_some_and(|event| wrapped_for_event(entry, host, event)))
+            {
+                satisfied = true;
+                return true;
+            }
+            // Stale plain tokenimum entries are dropped; wrapped ones and foreign hooks stay.
+            let handlers = entry_handlers(entry);
+            let owned_plain = !handlers.is_empty()
+                && handlers.into_iter().all(|candidate| {
+                    classify_handler(candidate, host).is_some_and(|owned| !owned.wrapped)
+                });
+            !owned_plain
+        });
+        if !satisfied {
+            existing.push(handler.clone());
+        }
+    }
+}
+
+fn merge_section(existing: &Value, desired: &Value, host: &str) -> Value {
+    let (Some(current), Some(wanted)) = (existing.as_object(), desired.as_object()) else {
+        return desired.clone();
+    };
+    let mut merged = current.clone();
+    for (event, handlers) in wanted {
+        let wanted_handlers = handlers.as_array().cloned().unwrap_or_default();
+        let mut entries = merged
+            .get(event)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        merge_event(&mut entries, &wanted_handlers, host);
+        merged.insert(event.clone(), Value::Array(entries));
+    }
+    Value::Object(merged)
+}
+
+/// Installs a tokenimum-owned top-level hook section (agy's `tokenimum`), per event.
+///
+/// Unlike [`install_member`], an event that already carries a tokenimum entry in wrapped form
+/// (see [`classify_handler`]) is left untouched, stale plain entries are replaced, foreign
+/// hooks and events are preserved, and missing events are added. Nothing is written when the
+/// section already satisfies `desired`.
+///
+/// # Errors
+/// Returns an adapter error for unsafe paths, a non-object root, malformed JSON, or filesystem
+/// failures. Dry runs perform no writes.
+pub fn install_hook_section(
+    root: &Path,
+    path: &Path,
+    key: &str,
+    host: &str,
+    desired: &Value,
+    dry_run: bool,
+) -> Result<InstallReport, AdapterError> {
+    install_text_file(root, path, dry_run, &|original: Option<&str>| {
+        let original = original.unwrap_or("{}");
+        let parsed = span::parse(original)?;
+        if !parsed.object {
+            return Err(invalid("settings must be an object"));
+        }
+        match parsed.member(key) {
+            Some(node) => {
+                let current = node_value(original, node)?;
+                let merged = merge_section(&current, desired, host);
+                if merged == current {
+                    Ok(original.to_owned())
+                } else {
+                    Ok(span::replace_value(original, node, &merged))
+                }
+            }
+            None => Ok(span::append_member(original, &parsed, key, desired)),
+        }
+    })
+}
+
 /// Sets `env.<key>` inside a JSON settings file while preserving foreign keys byte-for-byte.
 ///
 /// # Errors
@@ -1002,7 +1146,9 @@ fn install_flat_text(
         for (index, element) in event.elements.iter().enumerate() {
             let value = node_value(&text, element)?;
             if owns_handler(&value, host) {
-                if value == spec.handler && !keep {
+                if (value == spec.handler || wrapped_for_event(&value, host, spec.kind.as_str()))
+                    && !keep
+                {
                     keep = true;
                 } else {
                     remove.push(index);
