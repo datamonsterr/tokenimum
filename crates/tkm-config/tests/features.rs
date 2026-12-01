@@ -39,13 +39,23 @@ fn registry_has_expected_existing_and_new_features() {
         assert_eq!(feat.config_key, format!("features.{name}"));
     }
 
-    for name in ["context_budget", "model_routing", "cache_keepalive"] {
+    for name in [
+        "context_budget",
+        "model_routing",
+        "cache_keepalive",
+        "fact_extraction_model",
+    ] {
         let feat = features::find(name).unwrap_or_else(|| panic!("missing feature {name}"));
         assert!(!feat.default, "{name} should default to false");
         assert_eq!(feat.config_key, format!("features.{name}"));
     }
 
-    for restricted in ["decisions", "model_routing", "cache_keepalive"] {
+    for restricted in [
+        "decisions",
+        "model_routing",
+        "cache_keepalive",
+        "fact_extraction_model",
+    ] {
         let feat = features::find(restricted).unwrap();
         assert!(
             !feat.repo_can_enable,
