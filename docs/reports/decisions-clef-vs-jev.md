@@ -64,7 +64,7 @@ Using the single recorded pass of all 50 turns for both `clef-flash` and `clef`,
 
 ### Chosen Default
 
-- **`decide.cloudflare.escalate_below = 0.0`** (with `decision_confidence` scoped to the action-driving question when `"stuck"` is present): it is the lowest-cost gate whose accuracy at `t_stuck = 0.85` (`48.0%`) is `>= clef-only` (`48.0%`) and `>= jev-only` (`48.0%`), costing **$0.018200 / 1k decisions** (**24% cheaper than Jev's $0.023979 / 1k**, and **4.2x lower median latency** at 172 ms vs 724 ms). Clef (`@cf/cloudflare/clef`) still acts as the automatic fallback on retryable `clef-flash` failures.
+- **`decide.cloudflare.escalate_below = 0.0`** (with `decision_confidence` scoped to the action-driving question when `"stuck"` is present): it is the lowest-cost gate whose accuracy at `t_stuck = 0.85` (`48.0%`) is `>= clef-only` (`48.0%`) and `>= jev-only` (`48.0%`), costing **$0.018200 / 1k decisions** (**24% cheaper than Jev's $0.023979 / 1k**, and **4.2x lower median latency** at 172 ms vs 724 ms). With `escalate_below = 0.0`, escalation to `@cf/cloudflare/clef` happens **only on retryable `clef-flash` failures**. The gate remains configurable via `decide.cloudflare.escalate_below`, and this default is to be revisited with the issue #43 benchmark on real sessions because the synthetic `fixtures/bench` corpus cannot separate the models.
 
 ## Live Spend
 
