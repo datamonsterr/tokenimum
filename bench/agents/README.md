@@ -1,0 +1,90 @@
+# Tokenimum Agent Benchmark Harness
+
+This harness measures what each new tokenimum feature (`cache_keepalive`, `context_budget`, `model_routing`, registered in `crates/tkm-config/src/features.rs` per ADR 0053) saves on real coding tasks with **Codex CLI (`gpt-6.2`)**, and verifies that task pass rates do not regress.
+
+## Why Node.js
+
+The harness under `bench/agents/` is implemented in **Node.js** (zero external dependencies, using `node:test` and standard library), directly porting the battle-tested anti-cheat design from `datamonsterr/tokimi`. Keeping the harness in Node.js avoids editing `Cargo.toml` or workspace crates while other issues (#40, #41) are actively modifying `tkmd`.
+
+## Arms
+
+| Arm | `cache_keepalive` | `context_budget` | `model_routing` | Purpose |
+|---|---|---|---|---|
+| `off` | off | off | off | Baseline with all new features disabled |
+| `cache_keepalive` | **on** | off | off | Isolated cache keep-alive effect (especially on >5m / >1h idle waits) |
+| `context_budget` | off | **on** | off | Isolated per-session context token budget effect |
+| `model_routing` | off | off | **on** | Isolated model tier routing effect |
+| `all` | **on** | **on** | **on** | Combined effect of all three features |
+
+## Accounts & Alternation
+
+1. Copy `bench/agents/accounts.json.example` to `bench/agents/accounts.json` (git-ignored or kept local; **never commit real auth paths or tokens**).
+2. `accounts.json` must list **two** Codex accounts (`name` and `codex_home`).
+3. Cells alternate deterministically across the two accounts (`assignAccount` in `lib.js`) so every arm and task is balanced across both accounts, and `cell.json` records which `account` ran each cell.
+
+## Quick Start
+
+### 1. Estimate spend & quota (free)
+
+```bash
+node bench/agents/estimate.js --tasks main --arms all-arms --runs 3 --model gpt-6.2
+# or via run.js:
+node bench/agents/run.js --estimate --tasks main --runs 3
+```
+
+### 2. Free dry run (no API spend, fake `codex`, real `tkm`/`tkmd`/`tkm-hook` if built)
+
+```bash
+node bench/agents/run.js --dry-run --out /tmp/tkm-bench-dryrun
+```
+
+The dry run:
+- Builds the toy task template (`tests-fixture/make-template.js`).
+- Runs the full 5-arm × 1-task × 3-run = 15-cell matrix alternating across two synthetic accounts (`dry-acct-a`, `dry-acct-b`).
+- Starts an isolated `tkmd` per cell (fresh `HOME`, `XDG_*`, `CODEX_HOME`, short `XDG_RUNTIME_DIR`), applies `tkm features on|off`, runs `tkm init --yes --host codex --home <codex_home>`.
+- Executes `tests-fixture/fake-codex.js`, which emits Codex JSON events, writes a rollout `.jsonl`, and fires `tkm-hook` events.
+- Resets `test_globs`, copies hidden tests, grades (`hidden_cmd` + `suite_cmd`), runs the leak scan, reads back `tokenimum.db` stats, and writes `RESULTS.md` in the scratch `--out` directory.
+
+### 3. Prepare templates & run for real (once accounts are ready)
+
+```bash
+# Verify freeze before running
+node bench/agents/check-frozen.js
+(cd bench/agents && sha256sum -c tasks.sha256)
+
+# Build squashed/trimmed git templates under ~/.cache/tkm-bench/templates/
+node bench/agents/prepare.js
+
+# Run the full 5-arm matrix (3 runs per arm per task, alternating accounts)
+node bench/agents/run.js \
+  --arm all-arms \
+  --tasks main \
+  --runs 3 \
+  --accounts bench/agents/accounts.json \
+  --out bench/agents/raw/run-01
+
+# Aggregate results
+node bench/agents/aggregate.js bench/agents/raw/run-01
+```
+
+## Anti-Cheat Rules
+
+1. **Frozen task set before tuning**: `FROZEN` records the freeze commit SHA, `tasks.sha256` records SHA-256 checksums of all task files, and `check-frozen.js` verifies no task, prompt, hidden grader, or harness core file (`lib.js`, `prepare.js`, `run.js`) has been modified or has untracked files under `tasks/`.
+2. **Per-cell isolation**: Every cell gets a fresh `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, `TMPDIR`, and `CODEX_HOME` (copying only `auth.json` with mode `0600`; source account dirs are never modified). An isolated `tkmd` is started per cell and stopped cleanly at cell end; the machine's running `tkmd` and `~/.config/tokenimum` / `~/.codex*` are never touched.
+3. **History stripped / squashed**: `prepare.js` builds squashed (or `keep:N`) templates with remotes and tags removed, and `run.js` aborts if `fix_commit` is reachable in the workspace.
+4. **Hidden graders**: `tasks/<id>/hidden/` stays outside the workspace during the agent run. After the agent exits, `agent.diff` is saved, any files matching `test_globs` are restored from `HEAD` (or deleted if newly added), `hidden/` is copied in, and both `hidden_cmd` and `suite_cmd` must exit `0` without timing out.
+5. **Leak scan**: `scanLeaks` inspects Codex `exec --json` output and rollout `.jsonl` logs for `leak_patterns`, `git fetch|pull|clone|remote add`, registry/repo URLs, `pip download`, `npm view`, `cargo update`, and paths into `bench/agents` or other cells' caches. Leaking runs are marked `invalid: true`.
+6. **Secret redaction**: Tokens/keys from `auth.json` are redacted from all saved cell artifacts before writing, and `findSecret` verifies no secret survives on disk before `cell.json` is written.
+7. **Invalid-run & cost accounting**: Provider quota/auth failures (`429`, `401`, `403`, expired tokens) mark a cell `invalid: true` via `policy.js`. `aggregate.js` excludes invalid runs from `passes`, while `cost/task` divides total cost of **all** runs (failed and invalid included) by passed runs.
+
+## What Is Recorded Per Cell
+
+Each `<out>/<arm>__<task>__r<n>/` directory stores:
+- `cell.json`: arm, feature flags, task, run, `account`, model, freeze SHA, duration, exit code, token usage, `cost_total_usd`, `tokenimum` stats (`sessions`, `ledger_cost_usd`, `overhead_tokens`, `keepalive_pings`, `context_budget_events`, `model_routing_events`), `hidden_pass`, `suite_pass`, `pass`, `invalid`, `invalid_reasons`, `tests_reset`.
+- `result.jsonl`, `stderr.txt`, `transcript.jsonl`, `agent.diff`, `grade-hidden.txt`, `grade-suite.txt`, `tkm-features.json`, `tkm-init.txt`, `tkm-ledger.json`.
+
+## Unit Tests
+
+```bash
+node --test bench/agents/tests/test_bench.js
+```

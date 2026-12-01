@@ -1,0 +1,10 @@
+[
+  {
+    "name": "codex-acct-a",
+    "codex_home": "/path/to/codex-account-a/.codex"
+  },
+  {
+    "name": "codex-acct-b",
+    "codex_home": "/path/to/codex-account-b/.codex"
+  }
+]

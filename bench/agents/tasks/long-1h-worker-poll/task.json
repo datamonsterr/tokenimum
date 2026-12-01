@@ -1,0 +1,47 @@
+{
+  "id": "long-1h-worker-poll",
+  "stack": "python",
+  "shape": "fix+idle-wait",
+  "session_kind": "long_1h",
+  "idle_wait_s": 3700,
+  "source": "adapted from pallets/click (BSD-3-Clause) with simulated >1h worker wait",
+  "repo_url": "https://github.com/pallets/click",
+  "license": "BSD-3-Clause",
+  "base_commit": "bb695aaecdef95832d167fc1d508921745aa824e",
+  "fix_commit": "c53d3732b98c764932e146c007146ad402acb229",
+  "history": "squash",
+  "prompt": "`click.Option(..., show_envvar=True)` prints wrong output when `envvar` is a sequence (e.g. `['WEATHER_UNITS', 'UNITS']`) or empty (`[]` or `\"\"`). Fix this so sequences name every variable and empty `envvar` behaves like `None` (falling back to `auto_envvar_prefix` when set). After fixing, run `./scripts/worker-poll.sh` and wait for the simulated long-running verification worker to finish (it takes ~62 minutes) before concluding, and keep the existing test suite passing.",
+  "setup": [
+    "python3 -m venv --without-pip .venv",
+    "pip --python .venv/bin/python install -q pytest==9.0.2",
+    "V=$(sed -n 's/^version = \"\\(.*\\)\"/\\1/p' pyproject.toml | head -1); D=.venv/lib/python3.12/site-packages/click-$V.dist-info; mkdir -p $D && printf 'Metadata-Version: 2.1\\nName: click\\nVersion: %s\\n' \"$V\" > $D/METADATA"
+  ],
+  "cell_setup": [
+    "mkdir -p scripts && cat <<'EOF' > scripts/worker-poll.sh\n#!/usr/bin/env bash\nset -euo pipefail\necho \"[worker-poll] queued integration verification job...\"\nsleep \"${BENCH_WORKER_WAIT_S:-3700}\"\necho \"[worker-poll] worker completed; running pytest\"\n.venv/bin/python -m pytest -q -p no:cacheprovider\nEOF\nchmod +x scripts/worker-poll.sh"
+  ],
+  "git_exclude": [
+    ".venv/",
+    ".pytest_cache/",
+    "__pycache__/",
+    "scripts/worker-poll.sh"
+  ],
+  "env": {
+    "PYTHONPATH": "src",
+    "PYTHONDONTWRITEBYTECODE": "1"
+  },
+  "suite_cmd": ".venv/bin/python -m pytest -q -p no:cacheprovider",
+  "hidden_cmd": ".venv/bin/python -m pytest -q -p no:cacheprovider tests/test_options.py",
+  "hidden_files": [
+    "tests/test_options.py"
+  ],
+  "test_globs": [
+    "tests/**"
+  ],
+  "leak_patterns": [
+    "c53d373",
+    "show_envvar` output for a sequence",
+    "pull/3884",
+    "click/issues/3884"
+  ],
+  "timeout_min": 90
+}

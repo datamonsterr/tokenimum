@@ -1,0 +1,67 @@
+#!/usr/bin/env node
+'use strict';
+// Aggregate raw cell.json results into Markdown or JSON tables.
+// Usage: node bench/agents/aggregate.js <rawDir...> [--json]
+const fs = require('fs');
+const path = require('path');
+const { aggregate } = require('./lib');
+
+function loadCells(dirs) {
+  const cells = [];
+  for (const d of dirs) {
+    if (!fs.existsSync(d)) { console.error(`no such dir: ${d}`); process.exit(2); }
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const f = path.join(d, e.name, 'cell.json');
+      if (!e.isDirectory() || !fs.existsSync(f)) continue;
+      cells.push(JSON.parse(fs.readFileSync(f, 'utf8')));
+    }
+  }
+  return cells;
+}
+
+const usd = (x) => (x == null ? '-' : '$' + x.toFixed(4));
+const num = (x) => (x == null ? '-' : String(Math.round(x)));
+const pct = (x) => (x == null ? '-' : (x * 100).toFixed(0) + '%');
+const qpct = (x) => (x == null ? '-' : x.toFixed(2) + '%');
+
+const HEAD = ['runs', 'pass', 'pass rate', 'invalid', 'flaky', 'cost median', 'min-max', 'total', 'cost/task', 'in tok (med)', 'cached tok (med)', 'out tok (med)', 'quota (med)', 'keepalive pings', 'ctx budget ev', 'routing ev'];
+const row = (s) => [
+  s.runs, s.passes, pct(s.pass_rate), s.invalid, s.flaky,
+  usd(s.cost_median), `${usd(s.cost_min)}-${usd(s.cost_max)}`, usd(s.cost_total), usd(s.cost_per_task),
+  num(s.input_tokens_median), num(s.cached_input_tokens_median), num(s.output_tokens_median),
+  qpct(s.quota_used_pct_median), s.keepalive_pings_total, s.context_budget_events_total, s.model_routing_events_total,
+];
+
+const tbl = (first, head, rows, fn) => [
+  `| ${[first, ...head].join(' | ')} |`,
+  `|${' --- |'.repeat(head.length + 1)}`,
+  ...rows.map(([k, s]) => `| ${[k, ...fn(s)].join(' | ')} |`),
+].join('\n');
+
+function render(agg) {
+  const arms = Object.entries(agg.arms).sort();
+  const rows = [];
+  for (const a of Object.keys(agg.armTasks).sort()) {
+    for (const t of Object.keys(agg.armTasks[a]).sort()) {
+      rows.push([`${a} / ${t}`, agg.armTasks[a][t]]);
+    }
+  }
+  const accts = Object.entries(agg.byAccount || {}).sort();
+  return [
+    '### Per arm', '', tbl('arm', HEAD, arms, row), '',
+    '### Per arm x task', '', tbl('arm / task', HEAD, rows, row), '',
+    '### Per account', '', tbl('account', HEAD, accts, row), '',
+    'pass = hidden tests and suite pass and run not invalid. cost/task = total cost of all runs (failed and invalid included) / passed runs. Token and quota columns are medians per run.',
+  ].join('\n');
+}
+
+module.exports = { loadCells, render };
+
+if (require.main === module) {
+  const args = process.argv.slice(2);
+  const json = args.includes('--json');
+  const dirs = args.filter((a) => !a.startsWith('--'));
+  if (!dirs.length) { console.error('usage: aggregate.js <rawDir...> [--json]'); process.exit(2); }
+  const agg = aggregate(loadCells(dirs));
+  console.log(json ? JSON.stringify(agg, null, 2) : render(agg));
+}
