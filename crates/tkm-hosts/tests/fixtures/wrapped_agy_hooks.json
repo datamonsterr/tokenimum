@@ -1,0 +1,45 @@
+{
+  "tokenimum": {
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/agent/.local/libexec/agent-hook tokenimum --host agy --event tool_done",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "/home/agent/.local/libexec/agent-hook tokenimum --host agy --event prompt",
+        "timeout": 5
+      }
+    ],
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "/home/agent/.local/libexec/agent-hook tokenimum --host agy --event session_start",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "/home/agent/.local/libexec/agent-hook tokenimum --host agy --event turn_end",
+        "timeout": 5
+      }
+    ]
+  },
+  "orca-status": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "/bin/sh -c true"
+      }
+    ]
+  }
+}
