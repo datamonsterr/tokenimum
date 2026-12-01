@@ -22,6 +22,7 @@ struct ProxyStatusJson {
     hosts: Vec<String>,
     port: i64,
     daemon_running: bool,
+    host_warnings: Vec<String>,
     totals: KeepaliveTotalsJson,
     sessions: Vec<SessionJson>,
 }
@@ -90,6 +91,31 @@ fn resolve_home(
     Ok(state::host_home(&home, host))
 }
 
+fn has_claude_api_key(ctx: &Ctx<'_>, agent_home: &std::path::Path) -> Result<bool, CliError> {
+    if state::env(ctx, "ANTHROPIC_API_KEY").is_some_and(|v| !v.trim().is_empty()) {
+        return Ok(true);
+    }
+    let settings_path = agent_home.join("settings.json");
+    let text = match std::fs::read_to_string(&settings_path) {
+        Ok(t) => t,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err.into()),
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Ok(false);
+    };
+    let env_key = val
+        .get("env")
+        .and_then(|e| e.get("ANTHROPIC_API_KEY"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let helper = val
+        .get("apiKeyHelper")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    Ok(env_key || helper)
+}
+
 fn enable(
     ctx: &mut Ctx<'_>,
     host: Host,
@@ -97,6 +123,11 @@ fn enable(
     dry_run: bool,
 ) -> Result<ExitCode, CliError> {
     let agent_home = resolve_home(ctx, host, explicit_home)?;
+    if !has_claude_api_key(ctx, &agent_home)? {
+        return Err(CliError::Usage(
+            "refusing to enable proxy for claude: no API-key login detected (set ANTHROPIC_API_KEY in env or settings.json `env`, or set `apiKeyHelper` in settings.json). Per ADR 0054, Claude.ai subscription OAuth credentials must not be intermediated.".into(),
+        ));
+    }
     let config = ctx.load_config()?;
     let port = config.get_int("proxy.port").unwrap_or(7879);
     let base_url = format!("http://127.0.0.1:{port}");
@@ -211,6 +242,22 @@ fn disable(
     Ok(ExitCode::SUCCESS)
 }
 
+fn collect_host_warnings(sessions: &[KeepaliveSessionRecord]) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for s in sessions {
+        if s.login_kind == "oauth_bearer" {
+            let msg = format!(
+                "{}: subscription login detected: run `tkm proxy disable {}`",
+                s.host, s.host
+            );
+            if !warnings.contains(&msg) {
+                warnings.push(msg);
+            }
+        }
+    }
+    warnings
+}
+
 fn status(ctx: &mut Ctx<'_>, json: bool) -> Result<ExitCode, CliError> {
     let config = ctx.load_config()?;
     let feature_enabled = config.get_bool("features.cache_keepalive") == Some(true);
@@ -232,12 +279,15 @@ fn status(ctx: &mut Ctx<'_>, json: bool) -> Result<ExitCode, CliError> {
             (KeepaliveTotals::default(), Vec::new())
         };
 
+    let host_warnings = collect_host_warnings(&sessions);
+
     if json {
         let payload = ProxyStatusJson {
             feature_enabled,
             hosts,
             port,
             daemon_running,
+            host_warnings,
             totals: KeepaliveTotalsJson {
                 pings: totals.pings,
                 gross_cost_usd: totals.gross_cost_usd,
@@ -287,6 +337,9 @@ fn status(ctx: &mut Ctx<'_>, json: bool) -> Result<ExitCode, CliError> {
             hosts.join(", ")
         }
     )?;
+    for warning in &host_warnings {
+        writeln!(ctx.stdout, "Warning: {warning}")?;
+    }
     writeln!(
         ctx.stdout,
         "Keep-alive totals: {} pings, ${:.4} gross cost, ${:.4} realized savings, ${:.4} net",

@@ -6,7 +6,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -20,7 +19,7 @@ use futures_util::stream;
 use sha2::{Digest, Sha256};
 use tkm_core::model::Usage;
 use tkm_store::{KeepalivePingRecord, KeepaliveSavingRecord, KeepaliveSessionRecord};
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -100,6 +99,7 @@ struct SessionCache {
     sessions: HashMap<String, CachedSession>,
     total_bytes: usize,
     next_generation: u64,
+    warned_oauth: HashSet<String>,
 }
 
 impl SessionCache {
@@ -124,14 +124,20 @@ impl SessionCache {
     }
 }
 
+enum DbWrite {
+    Session(KeepaliveSessionRecord),
+    Ping(KeepalivePingRecord),
+    Saving(KeepaliveSavingRecord),
+    Flush(oneshot::Sender<()>),
+}
+
 #[derive(Clone)]
 struct ProxyState {
     daemon: Arc<Daemon>,
     client: reqwest::Client,
     config: ProxyConfig,
     cache: Arc<Mutex<SessionCache>>,
-    pending_writes: Arc<AtomicUsize>,
-    writes_done: Arc<Notify>,
+    db_tx: mpsc::UnboundedSender<DbWrite>,
 }
 
 /// Running local pass-through proxy server.
@@ -140,9 +146,9 @@ pub struct ProxyServer {
     stop: Option<oneshot::Sender<()>>,
     server_task: JoinHandle<()>,
     session_end_task: JoinHandle<()>,
+    db_task: JoinHandle<()>,
+    db_tx: mpsc::UnboundedSender<DbWrite>,
     cache: Arc<Mutex<SessionCache>>,
-    pending_writes: Arc<AtomicUsize>,
-    writes_done: Arc<Notify>,
 }
 
 impl ProxyServer {
@@ -171,15 +177,43 @@ impl ProxyServer {
             .map_err(|e| format!("proxy local_addr: {e}"))?;
 
         let cache = Arc::new(Mutex::new(SessionCache::default()));
-        let pending_writes = Arc::new(AtomicUsize::new(0));
-        let writes_done = Arc::new(Notify::new());
+        let (db_tx, mut db_rx) = mpsc::unbounded_channel::<DbWrite>();
+        let db_path = daemon.paths().db.clone();
+        let db_task = tokio::spawn(async move {
+            while let Some(op) = db_rx.recv().await {
+                if let DbWrite::Flush(done) = op {
+                    let _ = done.send(());
+                    continue;
+                }
+                let path = db_path.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    if let Ok(store) = tkm_store::Store::open(&path) {
+                        match op {
+                            DbWrite::Session(rec) => {
+                                let _ = store.upsert_keepalive_session(&rec);
+                            }
+                            DbWrite::Ping(rec) => {
+                                let _ = store.insert_keepalive_ping(&rec);
+                            }
+                            DbWrite::Saving(rec) => {
+                                let _ = store.insert_keepalive_saving(&rec);
+                            }
+                            DbWrite::Flush(_) => {}
+                        }
+                    }
+                })
+                .await;
+            }
+        });
         let state = ProxyState {
             daemon: daemon.clone(),
             client,
             config,
             cache: cache.clone(),
-            pending_writes: pending_writes.clone(),
-            writes_done: writes_done.clone(),
+            db_tx: db_tx.clone(),
         };
         let app = Router::new()
             .route("/{*path}", any(handle_proxy))
@@ -199,7 +233,7 @@ impl ProxyServer {
         let end_state = state;
         let session_end_task = tokio::spawn(async move {
             while let Ok(session_id) = end_rx.recv().await {
-                cancel_session_by_end(&end_state, &session_id).await;
+                cancel_session_by_end(&end_state, &session_id);
             }
         });
 
@@ -208,9 +242,9 @@ impl ProxyServer {
             stop: Some(stop_tx),
             server_task,
             session_end_task,
+            db_task,
+            db_tx,
             cache,
-            pending_writes,
-            writes_done,
         })
     }
 
@@ -218,6 +252,16 @@ impl ProxyServer {
     #[must_use]
     pub const fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Number of sessions currently holding cached request payloads in memory.
+    #[must_use]
+    pub fn cached_session_count(&self) -> usize {
+        self.cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sessions
+            .len()
     }
 
     /// Gracefully stop the proxy listener and cancel all active keep-alive timers.
@@ -239,13 +283,15 @@ impl ProxyServer {
             guard.total_bytes = 0;
         }
         let _ = self.server_task.await;
-        while self.pending_writes.load(Ordering::SeqCst) > 0 {
-            self.writes_done.notified().await;
+        let (tx, rx) = oneshot::channel();
+        if self.db_tx.send(DbWrite::Flush(tx)).is_ok() {
+            let _ = rx.await;
         }
+        self.db_task.abort();
     }
 }
 
-async fn cancel_session_by_end(state: &ProxyState, session_id: &str) {
+fn cancel_session_by_end(state: &ProxyState, session_id: &str) {
     let removed = {
         let mut guard = state
             .cache
@@ -275,8 +321,8 @@ async fn cancel_session_by_end(state: &ProxyState, session_id: &str) {
         }
     };
     if let Some((key, host, ttl, pings, last_seen_ms)) = removed {
-        persist_session(
-            &state.daemon,
+        record_session(
+            state,
             KeepaliveSessionRecord {
                 session_key: key,
                 host,
@@ -288,8 +334,7 @@ async fn cancel_session_by_end(state: &ProxyState, session_id: &str) {
                 last_seen_at: last_seen_ms,
                 last_ping_at: None,
             },
-        )
-        .await;
+        );
     }
 }
 
@@ -338,7 +383,7 @@ fn detect_login(headers: &HeaderMap) -> (LoginKind, Option<&'static str>) {
     } else if has_bearer {
         (
             LoginKind::OAuthBearer,
-            Some("OAuth Bearer login is not eligible (API-key logins only)"),
+            Some("subscription login detected: run `tkm proxy disable claude`"),
         )
     } else {
         (
@@ -428,49 +473,16 @@ fn extended_thinking_enabled(val: &serde_json::Value) -> bool {
         .is_some_and(|kind| matches!(kind, "enabled" | "adaptive"))
 }
 
-fn spawn_write<F>(state: &ProxyState, fut: F)
-where
-    F: std::future::Future<Output = ()> + Send + 'static,
-{
-    state.pending_writes.fetch_add(1, Ordering::SeqCst);
-    let pending = state.pending_writes.clone();
-    let done = state.writes_done.clone();
-    tokio::spawn(async move {
-        fut.await;
-        if pending.fetch_sub(1, Ordering::SeqCst) == 1 {
-            done.notify_waiters();
-        }
-    });
+fn record_session(state: &ProxyState, record: KeepaliveSessionRecord) {
+    let _ = state.db_tx.send(DbWrite::Session(record));
 }
 
-async fn persist_session(daemon: &Arc<Daemon>, record: KeepaliveSessionRecord) {
-    let db = daemon.paths().db.clone();
-    let _ = tokio::task::spawn_blocking(move || {
-        if let Ok(store) = tkm_store::Store::open(&db) {
-            let _ = store.upsert_keepalive_session(&record);
-        }
-    })
-    .await;
+fn record_ping(state: &ProxyState, record: KeepalivePingRecord) {
+    let _ = state.db_tx.send(DbWrite::Ping(record));
 }
 
-async fn persist_ping(daemon: &Arc<Daemon>, record: KeepalivePingRecord) {
-    let db = daemon.paths().db.clone();
-    let _ = tokio::task::spawn_blocking(move || {
-        if let Ok(store) = tkm_store::Store::open(&db) {
-            let _ = store.insert_keepalive_ping(&record);
-        }
-    })
-    .await;
-}
-
-async fn persist_saving(daemon: &Arc<Daemon>, record: KeepaliveSavingRecord) {
-    let db = daemon.paths().db.clone();
-    let _ = tokio::task::spawn_blocking(move || {
-        if let Ok(store) = tkm_store::Store::open(&db) {
-            let _ = store.insert_keepalive_saving(&record);
-        }
-    })
-    .await;
+fn record_saving(state: &ProxyState, record: KeepaliveSavingRecord) {
+    let _ = state.db_tx.send(DbWrite::Saving(record));
 }
 
 async fn handle_proxy(State(state): State<ProxyState>, req: Request) -> Response {
@@ -596,24 +608,35 @@ fn inspect_and_schedule(
 
     if login_kind != LoginKind::ApiKey {
         cancel_existing_timer(&state.cache, &session_key);
-        let daemon = state.daemon.clone();
-        spawn_write(state, async move {
-            persist_session(
-                &daemon,
-                KeepaliveSessionRecord {
-                    session_key,
-                    host,
-                    login_kind: login_kind.as_str().to_owned(),
-                    status: "refused".to_owned(),
-                    reason: refusal_reason.map(str::to_owned),
-                    ttl_seconds: None,
-                    pings: 0,
-                    last_seen_at: seen_ms,
-                    last_ping_at: None,
-                },
-            )
-            .await;
-        });
+        if login_kind == LoginKind::OAuthBearer {
+            let first_warn = state
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .warned_oauth
+                .insert(session_key.clone());
+            if first_warn {
+                let msg = format!(
+                    "proxy: subscription login detected for {host} ({session_key}); passing through without caching or keep-alive. Run `tkm proxy disable {host}`."
+                );
+                tracing::warn!("{msg}");
+                state.daemon.log_error(&msg);
+            }
+        }
+        record_session(
+            state,
+            KeepaliveSessionRecord {
+                session_key,
+                host,
+                login_kind: login_kind.as_str().to_owned(),
+                status: "refused".to_owned(),
+                reason: refusal_reason.map(str::to_owned),
+                ttl_seconds: None,
+                pings: 0,
+                last_seen_at: seen_ms,
+                last_ping_at: None,
+            },
+        );
         return;
     }
 
@@ -626,27 +649,23 @@ fn inspect_and_schedule(
     };
     if extended_thinking_enabled(&json) {
         cancel_existing_timer(&state.cache, &session_key);
-        let daemon = state.daemon.clone();
-        tokio::spawn(async move {
-            persist_session(
-                &daemon,
-                KeepaliveSessionRecord {
-                    session_key,
-                    host,
-                    login_kind: LoginKind::ApiKey.as_str().to_owned(),
-                    status: "skipped".to_owned(),
-                    reason: Some(
-                        "extended thinking enabled; cannot ping cheaply without invalidating cache"
-                            .to_owned(),
-                    ),
-                    ttl_seconds: None,
-                    pings: 0,
-                    last_seen_at: seen_ms,
-                    last_ping_at: None,
-                },
-            )
-            .await;
-        });
+        record_session(
+            state,
+            KeepaliveSessionRecord {
+                session_key,
+                host,
+                login_kind: LoginKind::ApiKey.as_str().to_owned(),
+                status: "skipped".to_owned(),
+                reason: Some(
+                    "extended thinking enabled; cannot ping cheaply without invalidating cache"
+                        .to_owned(),
+                ),
+                ttl_seconds: None,
+                pings: 0,
+                last_seen_at: seen_ms,
+                last_ping_at: None,
+            },
+        );
         return;
     }
 
@@ -658,24 +677,20 @@ fn inspect_and_schedule(
         .to_owned();
     if !settings.pricing.has_cache_price(&model) {
         cancel_existing_timer(&state.cache, &session_key);
-        let daemon = state.daemon.clone();
-        tokio::spawn(async move {
-            persist_session(
-                &daemon,
-                KeepaliveSessionRecord {
-                    session_key,
-                    host,
-                    login_kind: LoginKind::ApiKey.as_str().to_owned(),
-                    status: "skipped".to_owned(),
-                    reason: Some(format!("unknown model price for {model}")),
-                    ttl_seconds: i64::try_from(ttl.as_secs()).ok(),
-                    pings: 0,
-                    last_seen_at: seen_ms,
-                    last_ping_at: None,
-                },
-            )
-            .await;
-        });
+        record_session(
+            state,
+            KeepaliveSessionRecord {
+                session_key,
+                host,
+                login_kind: LoginKind::ApiKey.as_str().to_owned(),
+                status: "skipped".to_owned(),
+                reason: Some(format!("unknown model price for {model}")),
+                ttl_seconds: i64::try_from(ttl.as_secs()).ok(),
+                pings: 0,
+                last_seen_at: seen_ms,
+                last_ping_at: None,
+            },
+        );
         return;
     }
     if let Some(obj) = json.as_object_mut() {
@@ -749,32 +764,23 @@ fn inspect_and_schedule(
         (generation, old_pings, realized)
     };
     if let Some(saving) = realized_saving {
-        let daemon = state.daemon.clone();
-        tokio::spawn(async move {
-            persist_saving(&daemon, saving).await;
-        });
+        record_saving(state, saving);
     }
 
-    let daemon = state.daemon.clone();
-    let session_key_clone = session_key.clone();
-    let host_clone = host.clone();
-    spawn_write(state, async move {
-        persist_session(
-            &daemon,
-            KeepaliveSessionRecord {
-                session_key: session_key_clone,
-                host: host_clone,
-                login_kind: LoginKind::ApiKey.as_str().to_owned(),
-                status: "active".to_owned(),
-                reason: None,
-                ttl_seconds: i64::try_from(ttl.as_secs()).ok(),
-                pings: prior_pings,
-                last_seen_at: seen_ms,
-                last_ping_at: None,
-            },
-        )
-        .await;
-    });
+    record_session(
+        state,
+        KeepaliveSessionRecord {
+            session_key: session_key.clone(),
+            host,
+            login_kind: LoginKind::ApiKey.as_str().to_owned(),
+            status: "active".to_owned(),
+            reason: None,
+            ttl_seconds: i64::try_from(ttl.as_secs()).ok(),
+            pings: prior_pings,
+            last_seen_at: seen_ms,
+            last_ping_at: None,
+        },
+    );
 
     let timer_state = state.clone();
     tokio::spawn(run_keepalive_timer(
@@ -827,8 +833,7 @@ async fn run_keepalive_timer(
                 generation,
                 "stopped",
                 "feature disabled",
-            )
-            .await;
+            );
             return;
         }
 
@@ -874,8 +879,7 @@ async fn run_keepalive_timer(
                 generation,
                 "idle_limit",
                 "idle limit reached",
-            )
-            .await;
+            );
             return;
         }
         if settings.keepalive_max_spend_ratio <= 0.0 {
@@ -885,8 +889,7 @@ async fn run_keepalive_timer(
                 generation,
                 "spend_bound",
                 "spend bound reached",
-            )
-            .await;
+            );
             return;
         }
         if let (Some(avoided), Some(last_cost)) =
@@ -899,8 +902,7 @@ async fn run_keepalive_timer(
                 generation,
                 "spend_bound",
                 "spend bound reached",
-            )
-            .await;
+            );
             return;
         }
 
@@ -919,12 +921,12 @@ async fn run_keepalive_timer(
             Ok(r) if r.status().is_success() => r,
             Ok(r) => {
                 let msg = format!("upstream status {}", r.status());
-                stop_session(&state, &session_key, generation, "error", &msg).await;
+                stop_session(&state, &session_key, generation, "error", &msg);
                 return;
             }
             Err(err) => {
                 let msg = format!("upstream error: {err}");
-                stop_session(&state, &session_key, generation, "error", &msg).await;
+                stop_session(&state, &session_key, generation, "error", &msg);
                 return;
             }
         };
@@ -936,8 +938,7 @@ async fn run_keepalive_timer(
                 generation,
                 "error",
                 "failed to read upstream ping response",
-            )
-            .await;
+            );
             return;
         };
 
@@ -1001,8 +1002,8 @@ async fn run_keepalive_timer(
             }
         }
 
-        persist_ping(
-            &state.daemon,
+        record_ping(
+            &state,
             KeepalivePingRecord {
                 session_key: session_key.clone(),
                 host: host.clone(),
@@ -1016,10 +1017,9 @@ async fn run_keepalive_timer(
                 avoided_rewrite_usd,
                 pinged_at,
             },
-        )
-        .await;
-        persist_session(
-            &state.daemon,
+        );
+        record_session(
+            &state,
             KeepaliveSessionRecord {
                 session_key: session_key.clone(),
                 host,
@@ -1031,12 +1031,11 @@ async fn run_keepalive_timer(
                 last_seen_at: last_seen_ms,
                 last_ping_at: Some(pinged_at),
             },
-        )
-        .await;
+        );
     }
 }
 
-async fn stop_session(
+fn stop_session(
     state: &ProxyState,
     session_key: &str,
     generation: u64,
@@ -1064,8 +1063,8 @@ async fn stop_session(
         }
     };
     if let Some((host, ttl, pings, last_seen_ms)) = removed {
-        persist_session(
-            &state.daemon,
+        record_session(
+            state,
             KeepaliveSessionRecord {
                 session_key: session_key.to_owned(),
                 host,
@@ -1077,7 +1076,6 @@ async fn stop_session(
                 last_seen_at: last_seen_ms,
                 last_ping_at: None,
             },
-        )
-        .await;
+        );
     }
 }
