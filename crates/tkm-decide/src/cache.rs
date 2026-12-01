@@ -23,6 +23,8 @@ pub enum Purpose {
     FactContradiction,
     /// Select the next corrective action.
     Redirect,
+    /// Judge whether a proxy turn is routine enough to route to a cheaper model.
+    ModelRouting,
 }
 impl Purpose {
     /// Stable storage representation.
@@ -34,6 +36,7 @@ impl Purpose {
             Self::FactFilter => "fact_filter",
             Self::FactContradiction => "fact_contradiction",
             Self::Redirect => "redirect",
+            Self::ModelRouting => "model_routing",
         }
     }
     /// Cache lifetime in milliseconds; changing workflow judgments are not cached.
@@ -42,6 +45,7 @@ impl Purpose {
         match self {
             Self::Relevance => 600_000,
             Self::FactFilter => 86_400_000,
+            Self::ModelRouting => 300_000,
             Self::LoopGuard | Self::Redirect | Self::FactContradiction => 0,
         }
     }

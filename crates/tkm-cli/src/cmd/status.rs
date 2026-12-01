@@ -27,6 +27,15 @@ struct StatusReport {
     repositories: Vec<RepoReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     keepalive: Option<KeepaliveReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    routing: Option<RoutingReport>,
+}
+#[derive(Serialize)]
+struct RoutingReport {
+    routed_turns: u64,
+    total_turns: u64,
+    net_estimated_saving_usd: f64,
+    total_realized_cost_usd: f64,
 }
 #[derive(Serialize)]
 struct KeepaliveReport {
@@ -318,12 +327,26 @@ pub fn run_at(ctx: &mut Ctx<'_>, args: &StatusArgs, now_ms: i64) -> Result<ExitC
     } else {
         None
     };
+    let routing = if config.get_bool("features.model_routing") == Some(true) {
+        let totals = store
+            .routing_totals()
+            .map_err(|e| report::store_error(ctx, e))?;
+        Some(RoutingReport {
+            routed_turns: totals.routed_turns,
+            total_turns: totals.total_turns,
+            net_estimated_saving_usd: totals.net_estimated_saving_usd,
+            total_realized_cost_usd: totals.total_realized_cost_usd,
+        })
+    } else {
+        None
+    };
     let report = StatusReport {
         daemon,
         preset: config.get_str("preset").unwrap_or("balanced").into(),
         adapters,
         repositories,
         keepalive,
+        routing,
     };
     let output = if args.json {
         serde_json::to_string_pretty(&report).map_err(report::json_error)? + "\n"
@@ -686,6 +709,13 @@ fn render(report: &StatusReport) -> String {
             );
         }
     }
+    if let Some(rt) = &report.routing {
+        let _ = writeln!(
+            text,
+            "Model routing: {} routed turns ({} total), ${:.4} net estimated saving",
+            rt.routed_turns, rt.total_turns, rt.net_estimated_saving_usd
+        );
+    }
     for repo in &report.repositories {
         let _ = writeln!(text, "Repository: {}", report::line(&repo.repo_key));
         if let Some(source) = repo.config_source {
@@ -846,6 +876,7 @@ mod tests {
             preset: "balanced".into(),
             adapters,
             keepalive: None,
+            routing: None,
             repositories: vec![RepoReport {
                 repo_key: "r".into(),
                 config_source: None,
@@ -906,5 +937,21 @@ mod tests {
     fn missing_events_are_listed() {
         let text = render(&report(vec![], vec!["a".into(), "b".into()]));
         assert!(text.contains("missing a, b; observed"), "{text}");
+    }
+
+    #[test]
+    fn routing_report_renders_when_present() {
+        let mut rep = report(vec![], vec![]);
+        rep.routing = Some(RoutingReport {
+            routed_turns: 4,
+            total_turns: 7,
+            net_estimated_saving_usd: 0.1234,
+            total_realized_cost_usd: 0.5678,
+        });
+        let text = render(&rep);
+        assert!(
+            text.contains("Model routing: 4 routed turns (7 total), $0.1234 net estimated saving"),
+            "{text}"
+        );
     }
 }

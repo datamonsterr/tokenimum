@@ -32,6 +32,7 @@ mod migrations;
 mod model_probes;
 mod prune;
 mod queries;
+mod routing;
 mod sessions;
 mod skills;
 
@@ -43,6 +44,7 @@ pub use keepalive::{
 pub use mechanisms::{DenylistEntry, ENVELOPE_RING, FactRecord, FactState, ToolEvidence};
 pub use model_probes::FreeModelProbe;
 pub use queries::Repo;
+pub use routing::{RoutingTotals, RoutingTurnRecord};
 pub use sessions::{
     EventRecord, LedgerRecord, NewEvent, NewSession, SessionKey, SessionRecord, TurnRecord,
 };
@@ -52,7 +54,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
 
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 14;
 const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Store operations can fail because of I/O, SQLite, migration, or JSON errors.

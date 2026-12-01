@@ -406,6 +406,28 @@ Risks and refusals:
   `keepalive.idle_limit` (`3h`), `keepalive.margin` (`30s`), and
   `keepalive.max_spend_ratio` (`0.5`).
 
+### Model routing (`features.model_routing`)
+
+When `features.model_routing` is enabled alongside `tkm proxy enable claude`, `tkmd` can route
+routine Anthropic API-key turns to a cheaper model (default `claude-opus-5-5` -> `claude-sonnet-5-5`)
+using Clef (`tkm-decide`) on a redacted turn digest:
+
+```bash
+tkm proxy enable claude                   # requires ANTHROPIC_API_KEY or apiKeyHelper (ADR 0054)
+tkm config set routing.hosts '["claude"]' # explicit per-harness opt-in (restricted from repo configs)
+tkm features on model_routing             # enable live in tkmd
+tkm status                                # view routed turns and net estimated savings
+```
+
+- **Conservative & cache-aware:** Refuses OAuth/Bearer logins, unknown models, `routing.always_strong`
+  roles (`orchestrator`, `conductor`, `pr-reviewer`, `planner`, `reviewer`, `plan_mode`,
+  `first_turn`), low-confidence/timed-out decisions (`< routing.min_confidence`, default `0.85`,
+  timeout `300` ms), and any turn where the cheap-model prompt-cache write exceeds the expected
+  saving. Once downgraded, sticky routing keeps consecutive routine turns on the cheap model.
+- **Configuration keys:** `routing.hosts` (`[]`, restricted), `routing.pairs`
+  (`["claude:claude-opus-5-5=claude-sonnet-5-5"]`, restricted), `routing.min_confidence` (`0.85`),
+  `routing.timeout_ms` (`300`), and `routing.always_strong`. See [ADR 0057](docs/adr/0057-model-routing.md).
+
 Session state stays on your machine. If you enable decision models, tokenimum sends redacted
 summaries to OpenRouter. Review [data handling](SPEC.md#84-request-rules) before enabling them.
 superorchestrator and otherskill integrations are optional and activated when detected.
