@@ -783,6 +783,7 @@ fn footer_labels_last_message_time_as_utc() {
     assert!(text.contains("last: 14:23:00 UTC"), "{text}");
 }
 
+<<<<<<< HEAD
 const SPARK_BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 fn now_ms() -> i64 {
@@ -944,4 +945,50 @@ fn snapshot_config_reports_why_decisions_are_unavailable() {
         state.decisions_unavailable.as_deref(),
         Some("no OpenRouter key")
     );
+}
+
+#[test]
+fn decisions_unavailable_reports_features_decisions_false() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = tkm_config::paths::Paths::from_dirs(
+        dir.path(),
+        Some(&dir.path().join("data")),
+        Some(dir.path()),
+        Some(&dir.path().join("run")),
+    );
+    std::fs::create_dir_all(paths.global_config.parent().unwrap()).unwrap();
+    std::fs::write(&paths.global_config, "[features]\ndecisions = false\n").unwrap();
+    let reason = tui::decisions_unavailable_for(&paths);
+    assert_eq!(reason.as_deref(), Some("features.decisions is false"));
+}
+
+#[test]
+fn features_pane_renders_and_toggles_with_space() {
+    let dir = tempfile::tempdir().unwrap();
+    let global_config = dir.path().join("config.toml");
+
+    let state = MonitorState::default();
+    let mut view = ViewState::default();
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+    assert_eq!(
+        tui::handle_key(&mut view, key(KeyCode::Char('7')), &state),
+        Action::None
+    );
+    assert_eq!(view.pane, Pane::Features);
+
+    let text = rendered(&state, &view);
+    assert!(text.contains("fact_injection"), "{text}");
+    assert!(text.contains("[on]"), "{text}");
+
+    assert_eq!(
+        tui::handle_key(&mut view, key(KeyCode::Char(' ')), &state),
+        Action::ToggleFeature
+    );
+    tui::toggle_selected_feature(&global_config, &mut view).unwrap();
+
+    let updated = rendered(&state, &view);
+    assert!(updated.contains("[off]"), "{updated}");
+    let content = std::fs::read_to_string(&global_config).unwrap();
+    assert!(content.contains("= false"), "{content}");
 }
