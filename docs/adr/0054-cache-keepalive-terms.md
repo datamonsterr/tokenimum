@@ -48,9 +48,20 @@ provider and login type. Anything not explicitly stated in official sources is m
      > "`ANTHROPIC_BASE_URL`: Used to override the default API endpoint (`api.anthropic.com`) so
      > that requests route through your proxy, corporate gateway, or custom endpoint."
 4. **Claude Pro/Max OAuth (Claude Code) ([Consumer Terms][4], [Claude Code Docs][5]).**
-   - Consumer Terms govern individual Free/Pro/Max plans (whereas API keys and Console fall under
-     Commercial Terms) and restrict automated/non-human access and routing OAuth tokens through
-     automated local proxies or third-party middleware.
+   - Claude Code "Legal and compliance", section "Authentication and credential use"
+     (https://code.claude.com/docs/en/legal-and-compliance, accessed 2026-12-02):
+     > "OAuth authentication is intended exclusively for purchasers of Claude Free, Pro, Max,
+     > Ultra, Team, and Enterprise subscription plans and is designed to support ordinary use of
+     > Claude Code and other native Anthropic applications."
+
+     > "Anthropic does not permit third-party developers to offer Claude.ai login into their own
+     > applications, or to route requests through Free, Pro, Max, or Ultra plan credentials on
+     > behalf of their users."
+
+     > "Moreover, developers may not collect, store, or intermediate Claude.ai credentials or
+     > session tokens"
+   - A tkmd proxy that intermediates the OAuth token and sends synthetic keep-alive requests is
+     outside "ordinary use", so the answer is No.
    - Setting `ANTHROPIC_BASE_URL` routes Claude Code away from `https://api.anthropic.com` and
      bypasses native OAuth subscription quota.
 5. **OpenAI prompt caching ([Prompt Caching][7]).**
@@ -67,9 +78,10 @@ provider and login type. Anything not explicitly stated in official sources is m
      complying with credential isolation and rate limits, but automated cache-warming requests
      are **not explicitly addressed**.
 7. **ChatGPT plan logins (Codex CLI) ([Terms of Use][8], [Codex CLI Docs][9]).**
-   - [Terms of Use][8] prohibit using any automated or programmatic method to extract data or
-     output from the Services (other than through a designated API) and unofficial proxies/wrappers
-     routing consumer ChatGPT session tokens.
+   - The automated-access clause of the [Terms of Use][8] could not be quoted (the fetched page
+     text was incomplete). The Terms of Use state that "Our Business Terms govern use of ChatGPT
+     Enterprise, our APIs, and our other services for businesses and developers", so plan logins
+     are consumer use. Treated as **No** (conservative) because no OpenAI feature is built here.
    - In `~/.codex/config.toml`, custom `base_url` requires a `[model_providers.<name>]` block with
      `env_key` (or `openai_base_url`), not the native ChatGPT OAuth login.
 8. **Per-request `model` rewrite (#42).**
