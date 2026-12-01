@@ -374,7 +374,9 @@ for **Anthropic API-key logins only** (`ANTHROPIC_API_KEY` + `ANTHROPIC_BASE_URL
 default. See [ADR 0054](docs/adr/0054-cache-keepalive-terms.md) for terms, policy, and cost
 estimates.
 
-Opt in for Claude Code:
+Opt in for Claude Code (requires an API-key login via `ANTHROPIC_API_KEY` in env or
+`~/.claude/settings.json` `env`, or `apiKeyHelper` in `settings.json`; `tkm proxy enable claude`
+refuses otherwise per [ADR 0054](docs/adr/0054-cache-keepalive-terms.md)):
 
 ```bash
 tkm proxy enable claude          # sets keepalive.hosts and env.ANTHROPIC_BASE_URL in ~/.claude/settings.json
@@ -392,9 +394,11 @@ Risks and refusals:
 - **Daemon dependency:** While `ANTHROPIC_BASE_URL` points at `127.0.0.1:<port>`, Claude Code
   requires `tkmd` to be running; stopping `tkmd` will cause API requests to fail until `tkmd` is
   restarted or `tkm proxy disable claude` is run.
-- **Subscription/OAuth logins refused:** Requests carrying `Authorization: Bearer ...` (Claude
-  Pro/Max OAuth) or lacking `x-api-key` are passed through byte-for-byte untouched and never
-  pinged, with the refusal reason shown in `tkm proxy status` and `tkm status`.
+- **Subscription/OAuth logins refused:** Claude.ai OAuth credentials must not be intermediated
+  ([ADR 0054](docs/adr/0054-cache-keepalive-terms.md)). `tkm proxy enable claude` refuses without
+  `ANTHROPIC_API_KEY` or `apiKeyHelper`. If an `Authorization: Bearer ...` request still reaches
+  the proxy, `tkmd` passes it through without caching or pinging, logs a warning, and flags
+  `subscription login detected: run tkm proxy disable claude` in `tkm proxy status`.
 - **Extended thinking skipped:** Requests with `thinking.type` `"enabled"` or `"adaptive"` are
   skipped because changing thinking parameters invalidates the prompt cache.
 - **Configuration keys:** `proxy.port` (`7879`), `proxy.anthropic.upstream`
