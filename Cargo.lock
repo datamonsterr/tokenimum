@@ -3006,7 +3006,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tkm-cli"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "clap",
  "rusqlite",
@@ -3031,7 +3031,7 @@ dependencies = [
 
 [[package]]
 name = "tkm-config"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "directories",
  "serde",
@@ -3044,7 +3044,7 @@ dependencies = [
 
 [[package]]
 name = "tkm-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "criterion",
  "proptest",
@@ -3058,7 +3058,7 @@ dependencies = [
 
 [[package]]
 name = "tkm-decide"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "regex",
  "reqwest",
@@ -3073,7 +3073,7 @@ dependencies = [
 
 [[package]]
 name = "tkm-hook"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -3084,7 +3084,7 @@ dependencies = [
 
 [[package]]
 name = "tkm-hosts"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "rusqlite",
  "ruzstd",
@@ -3100,7 +3100,7 @@ dependencies = [
 
 [[package]]
 name = "tkm-integrations"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "serde",
  "serde_json",
@@ -3114,7 +3114,7 @@ dependencies = [
 
 [[package]]
 name = "tkm-proto"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "proptest",
  "serde",
@@ -3124,7 +3124,7 @@ dependencies = [
 
 [[package]]
 name = "tkm-store"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "rusqlite",
  "serde",
@@ -3136,7 +3136,7 @@ dependencies = [
 
 [[package]]
 name = "tkm-ui"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "axum",
  "criterion",
@@ -3157,7 +3157,7 @@ dependencies = [
 
 [[package]]
 name = "tkmd"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "axum",
  "criterion",
