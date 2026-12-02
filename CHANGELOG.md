@@ -5,7 +5,7 @@ All notable changes to `tokenimum` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.3] - 2026-12-02
 
 ### Fixed
 - **Fold-only init no longer deletes wrapped hooks (#64):** Fold-only `tkm init` and `tkm uninstall` remove only plain `tkm-hook` entries. Wrapped entries (`agent-hook tokenimum --host <h> --event <e>`) stay byte-identical and init reports `<host>: wrapped hooks left in place`. `tkm init --dry-run` now lists every hook file a fold-only plan would modify.
