@@ -1479,7 +1479,7 @@ impl Daemon {
             }
         }
         self.activity.notify_one();
-        self.handle_post_compaction(&tag, &event);
+        self.handle_post_compaction(&tag, &event).await;
         Ok(self.deliver_pending(request, adapter, &event))
     }
 

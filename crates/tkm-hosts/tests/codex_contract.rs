@@ -451,3 +451,32 @@ fn conflicting_native_events_fail_mapping_and_render_nothing() {
         );
     }
 }
+
+#[test]
+fn session_start_compact_maps_and_renders_additional_context() {
+    let adapter = CodexAdapter::new();
+    let req = request(
+        EventKind::SessionStart,
+        Some("SessionStart"),
+        json!({
+            "session_id": "codex-compact-1",
+            "hook_event_name": "SessionStart",
+            "source": "compact",
+            "cwd": "/repo"
+        }),
+    );
+    let mapped = adapter
+        .map_event(&req)
+        .expect("map SessionStart(compact)")
+        .expect("event mapped");
+    assert!(mapped.is_compact);
+
+    let msg = "[tokenimum context budget] Session compacted. Resume from state file: /tmp/codex-compact-1.md";
+    let rendered = adapter.render_reply(&req, &inject(msg));
+    let parsed: Value = serde_json::from_str(&rendered).expect("valid JSON reply");
+    assert_eq!(
+        parsed["hookSpecificOutput"]["hookEventName"],
+        "SessionStart"
+    );
+    assert_eq!(parsed["hookSpecificOutput"]["additionalContext"], msg);
+}
