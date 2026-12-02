@@ -2,6 +2,7 @@
 // Pure helpers for the tokenimum agent benchmark harness (Codex CLI + tokenimum).
 // Zero I/O so tests/test_bench.js can cover every decision deterministically.
 
+const AGY = require('./agy');
 const FEATURES = ['cache_keepalive', 'context_budget', 'model_routing'];
 
 const DEFAULT_AGENT_ARMS = {
@@ -15,6 +16,18 @@ const DEFAULT_AGENT_ARMS = {
     na_arms: {
       cache_keepalive: 'N/A on Codex (plan login refused, ADR 0054)',
       model_routing: 'N/A on Codex (plan login refused, ADR 0054)',
+    },
+  },
+  agy: {
+    arms: ['off', 'context_budget', 'all'],
+    feature_map: {
+      off: { cache_keepalive: false, context_budget: false, model_routing: false },
+      context_budget: { cache_keepalive: false, context_budget: true, model_routing: false },
+      all: { cache_keepalive: false, context_budget: true, model_routing: false },
+    },
+    na_arms: {
+      cache_keepalive: 'N/A (subscription login, ADR 0054)',
+      model_routing: 'N/A (subscription login, ADR 0054)',
     },
   },
   claude: {
@@ -101,7 +114,7 @@ function selectAccounts(accounts, allowSingle = false) {
     throw new Error('at least 1 account is required');
   }
   for (const a of list) {
-    if (!a || !a.name || !a.codex_home) {
+    if (!a || !a.name || !(a.codex_home || a.home)) {
       throw new Error('each account entry must have "name" and "codex_home"');
     }
   }
@@ -305,11 +318,15 @@ const texts = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((b) =
 // [{ kind: 'input'|'output', tool, command, text }].
 function transcriptSegments(jsonl) {
   const segs = [], names = {};
+  const agyState = { queue: [] };
   for (const line of String(jsonl || '').split('\n')) {
     if (!line.trim()) continue;
     let r;
     try { r = JSON.parse(line); } catch (_) { continue; }
     if (!r || typeof r !== 'object') continue;
+
+    // 0. Antigravity transcript_full.jsonl (PLANNER_RESPONSE tool_calls / GENERIC results)
+    if (AGY.agySegments(r, segs, agyState)) continue;
 
     // 1. Codex `exec --json` item.completed
     if (r.type === 'item.completed' && r.item && typeof r.item === 'object') {
