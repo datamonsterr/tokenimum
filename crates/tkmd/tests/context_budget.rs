@@ -1684,3 +1684,265 @@ async fn codex_exec_nested_failing_call_surfaces_in_open_tasks_after_compaction(
         "{resumed}"
     );
 }
+
+#[tokio::test]
+async fn codex_rollout_exec_open_tasks_without_post_tool_use() {
+    let env = Env::new();
+    std::fs::create_dir_all(env.paths.global_config.parent().unwrap()).unwrap();
+    std::fs::write(
+        &env.paths.global_config,
+        "[features]\ncontext_budget = true\n\n[context_budget]\nthreshold_tokens = 35000\n",
+    )
+    .unwrap();
+
+    let rollout = env.dir.path().join("rollout.jsonl");
+    let rollout_lines = [
+        json!({
+            "timestamp": "2026-12-02T00:00:00Z",
+            "type": "session_meta",
+            "payload": {
+                "id": "codex-sess-rollout-open-tasks",
+                "cwd": env.dir.path().to_string_lossy(),
+                "originator": "codex_exec"
+            }
+        })
+        .to_string(),
+        json!({
+            "timestamp": "2026-12-02T00:00:01Z",
+            "type": "response_item",
+            "payload": {
+                "type": "custom_tool_call",
+                "status": "completed",
+                "call_id": "call_exec_1",
+                "name": "exec",
+                "input": "text(await tools.exec_command({cmd:\"pytest -q tests/x.py\"}))"
+            }
+        })
+        .to_string(),
+        json!({
+            "timestamp": "2026-12-02T00:00:02Z",
+            "type": "response_item",
+            "payload": {
+                "type": "custom_tool_call_output",
+                "call_id": "call_exec_1",
+                "output": [
+                    {
+                        "type": "input_text",
+                        "text": "Script completed\nWall time 0.5 seconds\nOutput:\n"
+                    },
+                    {
+                        "type": "input_text",
+                        "text": "{\"chunk_id\":\"a\",\"exit_code\":1,\"output\":\"F\"}"
+                    }
+                ]
+            }
+        })
+        .to_string(),
+        json!({
+            "timestamp": "2026-12-02T00:00:03Z",
+            "type": "compacted",
+            "payload": {
+                "message": "compacted"
+            }
+        })
+        .to_string(),
+    ];
+    std::fs::write(&rollout, rollout_lines.join("\n") + "\n").unwrap();
+
+    let daemon = daemon_with_file_settings(&env);
+    daemon
+        .handle(codex_req(
+            &env,
+            EventKind::SessionStart,
+            "SessionStart",
+            &rollout,
+            json!({"source": "startup"}),
+        ))
+        .await;
+    daemon
+        .handle(codex_req(
+            &env,
+            EventKind::Prompt,
+            "UserPromptSubmit",
+            &rollout,
+            json!({"prompt": "fix failing pytest suite", "turn_id": "t1"}),
+        ))
+        .await;
+
+    let compact_reply = daemon
+        .handle(codex_req(
+            &env,
+            EventKind::SessionStart,
+            "SessionStart",
+            &rollout,
+            json!({"source": "compact"}),
+        ))
+        .await;
+    let parsed: Value = serde_json::from_str(&compact_reply.stdout).expect("codex json reply");
+    let resumed = parsed["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("additionalContext present on SessionStart(compact)");
+
+    assert!(
+        resumed.contains("Open tasks: Resolve failing call: pytest -q tests/x.py"),
+        "{resumed}"
+    );
+}
+
+#[tokio::test]
+async fn codex_rollout_exec_later_success_clears_and_heredoc_uses_first_line() {
+    let env = Env::new();
+    std::fs::create_dir_all(env.paths.global_config.parent().unwrap()).unwrap();
+    std::fs::write(
+        &env.paths.global_config,
+        "[features]\ncontext_budget = true\n\n[context_budget]\nthreshold_tokens = 35000\n",
+    )
+    .unwrap();
+
+    let rollout = env.dir.path().join("rollout.jsonl");
+    let rollout_lines = [
+        json!({
+            "timestamp": "2026-12-02T00:00:00Z",
+            "type": "session_meta",
+            "payload": {
+                "id": "codex-sess-rollout-clear-heredoc",
+                "cwd": env.dir.path().to_string_lossy(),
+                "originator": "codex_exec"
+            }
+        })
+        .to_string(),
+        json!({
+            "timestamp": "2026-12-02T00:00:01Z",
+            "type": "response_item",
+            "payload": {
+                "type": "custom_tool_call",
+                "status": "completed",
+                "call_id": "call_1",
+                "name": "exec",
+                "input": "text(await tools.exec_command({cmd:\"pytest -q tests/x.py\"}))"
+            }
+        })
+        .to_string(),
+        json!({
+            "timestamp": "2026-12-02T00:00:02Z",
+            "type": "response_item",
+            "payload": {
+                "type": "custom_tool_call_output",
+                "call_id": "call_1",
+                "output": [
+                    {"type": "input_text", "text": "Script completed\nWall time 0.5 seconds\nOutput:\n"},
+                    {"type": "input_text", "text": "{\"chunk_id\":\"a\",\"exit_code\":1,\"output\":\"F\"}"}
+                ]
+            }
+        })
+        .to_string(),
+        json!({
+            "timestamp": "2026-12-02T00:00:03Z",
+            "type": "response_item",
+            "payload": {
+                "type": "custom_tool_call",
+                "status": "completed",
+                "call_id": "call_2",
+                "name": "exec",
+                "input": "text(await tools.exec_command({cmd:\"cat > tests/test_downstream_regressions.py <<'EOF'\\nimport pytest\\ndef test_ok():\\n    assert False\\nEOF\"}))"
+            }
+        })
+        .to_string(),
+        json!({
+            "timestamp": "2026-12-02T00:00:04Z",
+            "type": "response_item",
+            "payload": {
+                "type": "custom_tool_call_output",
+                "call_id": "call_2",
+                "output": [
+                    {"type": "input_text", "text": "Script completed\nWall time 0.3 seconds\nOutput:\n"},
+                    {"type": "input_text", "text": "{\"chunk_id\":\"b\",\"exit_code\":1,\"output\":\"permission denied\"}"}
+                ]
+            }
+        })
+        .to_string(),
+        json!({
+            "timestamp": "2026-12-02T00:00:05Z",
+            "type": "response_item",
+            "payload": {
+                "type": "custom_tool_call",
+                "status": "completed",
+                "call_id": "call_3",
+                "name": "exec",
+                "input": "text(await tools.exec_command({cmd:\"pytest -q tests/x.py\"}))"
+            }
+        })
+        .to_string(),
+        json!({
+            "timestamp": "2026-12-02T00:00:06Z",
+            "type": "response_item",
+            "payload": {
+                "type": "custom_tool_call_output",
+                "call_id": "call_3",
+                "output": [
+                    {"type": "input_text", "text": "Script completed\nWall time 0.4 seconds\nOutput:\n"},
+                    {"type": "input_text", "text": "{\"chunk_id\":\"c\",\"exit_code\":0,\"output\":\"1 passed\"}"}
+                ]
+            }
+        })
+        .to_string(),
+        json!({
+            "timestamp": "2026-12-02T00:00:07Z",
+            "type": "compacted",
+            "payload": {
+                "message": "compacted"
+            }
+        })
+        .to_string(),
+    ];
+    std::fs::write(&rollout, rollout_lines.join("\n") + "\n").unwrap();
+
+    let daemon = daemon_with_file_settings(&env);
+    daemon
+        .handle(codex_req(
+            &env,
+            EventKind::SessionStart,
+            "SessionStart",
+            &rollout,
+            json!({"source": "startup"}),
+        ))
+        .await;
+    daemon
+        .handle(codex_req(
+            &env,
+            EventKind::Prompt,
+            "UserPromptSubmit",
+            &rollout,
+            json!({"prompt": "fix failing pytest suite", "turn_id": "t1"}),
+        ))
+        .await;
+
+    let compact_reply = daemon
+        .handle(codex_req(
+            &env,
+            EventKind::SessionStart,
+            "SessionStart",
+            &rollout,
+            json!({"source": "compact"}),
+        ))
+        .await;
+    let parsed: Value = serde_json::from_str(&compact_reply.stdout).expect("codex json reply");
+    let resumed = parsed["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("additionalContext present on SessionStart(compact)");
+
+    assert!(
+        !resumed.contains("pytest -q tests/x.py"),
+        "cleared failing call should not remain in open tasks: {resumed}"
+    );
+    assert!(
+        resumed.contains(
+            "Open tasks: Resolve failing call: cat > tests/test_downstream_regressions.py <<'EOF'"
+        ),
+        "{resumed}"
+    );
+    assert!(
+        !resumed.contains("import pytest") && !resumed.contains("assert False"),
+        "heredoc body should not appear in open tasks: {resumed}"
+    );
+}

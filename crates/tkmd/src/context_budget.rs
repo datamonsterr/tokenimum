@@ -1,6 +1,7 @@
 //! Per-session context budget tracking, state-file snapshots, steering, and post-compaction
 //! re-injection (#41).
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -1173,8 +1174,16 @@ fn collect_exit_codes_from_value(value: &Value, out: &mut Vec<i32>) {
                 out.push(code);
             } else if let Some(text) = obj.get("text").and_then(Value::as_str) {
                 collect_exit_codes_from_text(text, out);
-            } else if let Some(inner) = obj.get("content").or_else(|| obj.get("output")) {
-                collect_exit_codes_from_value(inner, out);
+            } else {
+                let before = out.len();
+                if let Some(inner) = obj.get("content").or_else(|| obj.get("output")) {
+                    collect_exit_codes_from_value(inner, out);
+                }
+                if out.len() == before
+                    && let Some(meta) = obj.get("metadata")
+                {
+                    collect_exit_codes_from_value(meta, out);
+                }
             }
         }
         _ => {}
@@ -1252,9 +1261,86 @@ fn extract_text_parts(content: Option<&Value>) -> String {
     out
 }
 
+fn first_command_line(cmd: &str) -> &str {
+    cmd.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+}
+
+fn parse_rollout_call_input(raw: &Value) -> Value {
+    if let Value::String(text) = raw {
+        let trimmed = text.trim();
+        if trimmed.starts_with('{')
+            && let Ok(parsed @ Value::Object(_)) = serde_json::from_str::<Value>(trimmed)
+        {
+            return parsed;
+        }
+    }
+    raw.clone()
+}
+
+fn extract_shell_command_text(input: &Value) -> Option<String> {
+    if let Some(s) = input.as_str() {
+        return Some(s.to_owned());
+    }
+    let obj = input.as_object()?;
+    for key in ["cmd", "command", "input", "code"] {
+        if let Some(val) = obj.get(key) {
+            if let Some(s) = val.as_str() {
+                return Some(s.to_owned());
+            }
+            if let Some(arr) = val.as_array() {
+                let parts: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+                if !parts.is_empty() {
+                    if parts.len() >= 3 && matches!(parts[1], "-c" | "-lc" | "-ic") {
+                        return Some(parts[2..].join(" "));
+                    }
+                    return Some(parts.join(" "));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn apply_rollout_call_outcomes(
+    name: &str,
+    input: &Value,
+    output: &Value,
+    tracker: &mut ContextBudgetTracker,
+) {
+    if is_codex_exec_tool(name) {
+        for (cmd, exit_code) in extract_codex_exec_outcomes(name, input, output) {
+            let line = first_command_line(&cmd);
+            if exit_code != 0 {
+                tracker.record_failing_call(line);
+            } else {
+                tracker.clear_failing_call(line);
+            }
+        }
+        return;
+    }
+
+    if is_codex_shell_tool(name)
+        && let Some(cmd) = extract_shell_command_text(input)
+    {
+        let mut exit_codes = Vec::new();
+        collect_exit_codes_from_value(output, &mut exit_codes);
+        let line = first_command_line(&cmd);
+        for exit_code in exit_codes {
+            if exit_code != 0 {
+                tracker.record_failing_call(line);
+            } else {
+                tracker.clear_failing_call(line);
+            }
+        }
+    }
+}
+
 /// Enriches a [`ContextBudgetTracker`] from a Codex rollout `.jsonl` or `.jsonl.zst` file
-/// for events hooks may have missed (`custom_tool_call` inputs, `AgentMessage` / assistant
-/// `message` commentary, and `UserMessage` if no prompt was recorded).
+/// for events hooks may have missed (`custom_tool_call` / `function_call` inputs & outcomes,
+/// `AgentMessage` / assistant `message` commentary, and `UserMessage` if no prompt was recorded).
 pub fn enrich_codex_tracker_from_rollout(
     path: &Path,
     cwd: &Path,
@@ -1284,6 +1370,8 @@ pub fn enrich_codex_tracker_from_rollout(
     } else {
         raw
     };
+
+    let mut pending_calls: HashMap<String, (String, Value)> = HashMap::new();
 
     for line in bytes.split(|b| *b == b'\n') {
         let line = line.trim_ascii();
@@ -1329,6 +1417,36 @@ pub fn enrich_codex_tracker_from_rollout(
                         for p in extract_codex_edited_paths(name, input, Some(cwd)) {
                             tracker.record_path(Path::new(&p));
                         }
+                        if (is_codex_exec_tool(name) || is_codex_shell_tool(name))
+                            && let Some(call_id) = payload.get("call_id").and_then(Value::as_str)
+                        {
+                            pending_calls
+                                .insert(call_id.to_owned(), (name.to_owned(), input.clone()));
+                        }
+                    }
+                }
+                Some("function_call") => {
+                    if let Some(name) = payload.get("name").and_then(Value::as_str)
+                        && let Some(raw_args) =
+                            payload.get("arguments").or_else(|| payload.get("input"))
+                    {
+                        let parsed = parse_rollout_call_input(raw_args);
+                        for p in extract_codex_edited_paths(name, &parsed, Some(cwd)) {
+                            tracker.record_path(Path::new(&p));
+                        }
+                        if (is_codex_exec_tool(name) || is_codex_shell_tool(name))
+                            && let Some(call_id) = payload.get("call_id").and_then(Value::as_str)
+                        {
+                            pending_calls.insert(call_id.to_owned(), (name.to_owned(), parsed));
+                        }
+                    }
+                }
+                Some("custom_tool_call_output" | "function_call_output") => {
+                    if let Some(call_id) = payload.get("call_id").and_then(Value::as_str)
+                        && let Some((name, input)) = pending_calls.remove(call_id)
+                    {
+                        let output = payload.get("output").unwrap_or(&Value::Null);
+                        apply_rollout_call_outcomes(&name, &input, output, tracker);
                     }
                 }
                 Some("message")
@@ -1603,5 +1721,123 @@ mod tests {
             }
         }
         assert_eq!(tracker.failing_calls, vec!["sed -n '1,5p' a.py rg -n foo"]);
+    }
+
+    #[test]
+    fn enrich_codex_rollout_function_call_shell_records_and_clears_open_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let rollout = dir.path().join("rollout.jsonl");
+        let lines = [
+            json!({
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call",
+                    "call_id": "fc_1",
+                    "name": "exec_command",
+                    "arguments": "{\"cmd\":\"cargo test -p tkmd\"}"
+                }
+            })
+            .to_string(),
+            json!({
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call_output",
+                    "call_id": "fc_1",
+                    "output": "{\"exit_code\":101,\"output\":\"test failed\"}"
+                }
+            })
+            .to_string(),
+            json!({
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call",
+                    "call_id": "fc_2",
+                    "name": "shell",
+                    "arguments": "{\"command\":[\"bash\",\"-lc\",\"python - <<'PY'\\nraise RuntimeError('boom')\\nPY\"]}"
+                }
+            })
+            .to_string(),
+            json!({
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call_output",
+                    "call_id": "fc_2",
+                    "output": {"output": "traceback", "metadata": {"exit_code": 1}}
+                }
+            })
+            .to_string(),
+            json!({
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call",
+                    "call_id": "fc_3",
+                    "name": "exec_command",
+                    "arguments": "{\"cmd\":\"cargo test -p tkmd\"}"
+                }
+            })
+            .to_string(),
+            json!({
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call_output",
+                    "call_id": "fc_3",
+                    "output": "{\"exit_code\":0,\"output\":\"ok\"}"
+                }
+            })
+            .to_string(),
+        ];
+        std::fs::write(&rollout, lines.join("\n") + "\n").unwrap();
+
+        let mut tracker = ContextBudgetTracker::default();
+        enrich_codex_tracker_from_rollout(&rollout, dir.path(), &mut tracker);
+        assert_eq!(tracker.failing_calls, vec!["python - <<'PY'"]);
+    }
+
+    #[test]
+    fn enrich_codex_rollout_merges_dedupes_and_caps_failing_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let rollout = dir.path().join("rollout.jsonl");
+        let mut lines = Vec::new();
+        for idx in 0..9 {
+            let call_id = format!("call_{idx}");
+            let cmd = if idx == 0 {
+                "pytest -q tests/x.py".to_owned()
+            } else {
+                format!("cargo test -p pkg_{idx}")
+            };
+            lines.push(
+                json!({
+                    "type": "response_item",
+                    "payload": {
+                        "type": "custom_tool_call",
+                        "call_id": call_id,
+                        "name": "exec",
+                        "input": format!("text(await tools.exec_command({{cmd:\"{cmd}\"}}))")
+                    }
+                })
+                .to_string(),
+            );
+            lines.push(
+                json!({
+                    "type": "response_item",
+                    "payload": {
+                        "type": "custom_tool_call_output",
+                        "call_id": format!("call_{idx}"),
+                        "output": [{"type": "input_text", "text": "{\"chunk_id\":\"a\",\"exit_code\":1,\"output\":\"F\"}"}]
+                    }
+                })
+                .to_string(),
+            );
+        }
+        std::fs::write(&rollout, lines.join("\n") + "\n").unwrap();
+
+        let mut tracker = ContextBudgetTracker::default();
+        tracker.record_failing_call("existing fail");
+        tracker.record_failing_call("pytest -q tests/x.py");
+
+        enrich_codex_tracker_from_rollout(&rollout, dir.path(), &mut tracker);
+        assert_eq!(tracker.failing_calls.len(), MAX_FAILING_CALLS);
+        assert_eq!(tracker.failing_calls[0], "cargo test -p pkg_1");
+        assert_eq!(tracker.failing_calls[7], "cargo test -p pkg_8");
     }
 }
