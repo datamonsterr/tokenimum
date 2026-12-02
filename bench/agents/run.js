@@ -66,6 +66,7 @@ function parseArgs(argv) {
     minWeeklyPct: AGY.MIN_WEEKLY_PCT,
     accountsArg: null,
     tkmBinDir: findTkmBinDir(),
+    hookShim: true,
     allowUnfrozen: false,
     allowSingleAccount: false,
     dryRun: false,
@@ -91,6 +92,7 @@ function parseArgs(argv) {
       case '--templates-dir': o.templatesDir = path.resolve(need(i++)); break;
       case '--codex-bin': case '--agent-bin': o.codexBin = need(i++); o.binExplicit = true; break;
       case '--tkm-bin-dir': o.tkmBinDir = path.resolve(need(i++)); break;
+      case '--no-hook-shim': o.hookShim = false; break;
       case '--prices': o.prices = JSON.parse(need(i++)); break;
       case '--prices-file': o.pricesFile = path.resolve(need(i++)); break;
       case '--allow-unfrozen': o.allowUnfrozen = true; break;
@@ -370,7 +372,7 @@ async function runCell(cell, ctx) {
       const ver = spawnSync(tkmBin, ['--version'], { encoding: 'utf8' });
       tkmVersion = (ver.stdout || '').trim() || null;
       put('tkm-init.txt', initRes.stdout + initRes.stderr);
-      if (isAgy) {
+      if (isAgy && ctx.opts.hookShim) {
         const hooksFile = path.join(home, '.gemini', 'config', 'hooks.json');
         if (fs.existsSync(hooksFile)) {
           const cfg = JSON.parse(fs.readFileSync(hooksFile, 'utf8'));
