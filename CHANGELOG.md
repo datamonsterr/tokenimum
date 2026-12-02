@@ -5,6 +5,11 @@ All notable changes to `tokenimum` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-02
+
+### Fixed
+- **Concurrent store opens (#61, closes #51):** Opening the store while another process is creating or migrating it now waits (retrying `SQLITE_BUSY`/`SQLITE_LOCKED` during the WAL switch and migrations) instead of failing with `database is locked`. This removes the intermittent `reprice ledger` / `flush` / `fold` lock errors on fresh installs and busy machines.
+
 ## [0.1.1] - 2026-12-02
 
 ### Fixed
