@@ -475,12 +475,55 @@ fn wrapped_for_event(entry: &Value, host: &str, event: &str) -> bool {
         })
 }
 
+/// True for a plain `tkm-hook` handler; wrapped entries belong to their owner and never qualify.
+fn owns_plain(handler: &Value, host: &str) -> bool {
+    classify_handler(handler, host).is_some_and(|owned| !owned.wrapped)
+}
+
+/// Wrapper note appended to uninstall reports when owner-managed entries remain.
+const WRAPPED_NOTE: &str = "wrapped hooks left in place";
+
+fn contains_wrapped(value: &Value, host: &str) -> bool {
+    match value {
+        Value::Object(map) => {
+            classify_handler(value, host).is_some_and(|owned| owned.wrapped)
+                || map.values().any(|member| contains_wrapped(member, host))
+        }
+        Value::Array(items) => items.iter().any(|item| contains_wrapped(item, host)),
+        _ => false,
+    }
+}
+
+/// Adds [`WRAPPED_NOTE`] to `report` when the file at `path` still holds a wrapped entry.
+fn note_wrapped(
+    mut report: InstallReport,
+    path: &Path,
+    host: &str,
+) -> Result<InstallReport, AdapterError> {
+    let wrapped = read_optional(path)?
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .is_some_and(|value| contains_wrapped(&value, host));
+    if wrapped {
+        report.instructions.push(WRAPPED_NOTE.to_owned());
+    }
+    Ok(report)
+}
+
 fn owns_group(group: &Value, host: &str) -> bool {
     group
         .get("hooks")
         .and_then(Value::as_array)
         .is_some_and(|handlers| {
             !handlers.is_empty() && handlers.iter().all(|handler| owns_handler(handler, host))
+        })
+}
+
+fn owns_plain_group(group: &Value, host: &str) -> bool {
+    group
+        .get("hooks")
+        .and_then(Value::as_array)
+        .is_some_and(|handlers| {
+            !handlers.is_empty() && handlers.iter().all(|handler| owns_plain(handler, host))
         })
 }
 
@@ -593,7 +636,7 @@ fn uninstall_text(
         let mut remove = Vec::new();
         for (index, node) in event.elements.iter().enumerate() {
             let value: Value = serde_json::from_str(&text[node.range.clone()])?;
-            if owns_group(&value, host) {
+            if owns_plain_group(&value, host) {
                 remove.push(index);
             }
         }
@@ -816,7 +859,10 @@ pub fn install_hooks(
     })
 }
 
-/// Removes only groups whose every handler belongs to `host`.
+/// Removes only groups whose every handler is a plain `tkm-hook` handler of `host`.
+///
+/// Wrapped entries (see [`classify_handler`]) are left byte-for-byte alone and reported with
+/// the instruction `wrapped hooks left in place`.
 ///
 /// Restores exact backup bytes when the edited settings equal the backup as
 /// JSON. Settings created by tokenimum are deleted when only an empty object
@@ -831,7 +877,7 @@ pub fn uninstall_hooks(
     host: &str,
     dry_run: bool,
 ) -> Result<InstallReport, AdapterError> {
-    uninstall_with_backup(
+    let report = uninstall_with_backup(
         root,
         path,
         dry_run,
@@ -844,7 +890,8 @@ pub fn uninstall_hooks(
         },
         &json_same,
         &json_empty,
-    )
+    )?;
+    note_wrapped(report, path, host)
 }
 
 fn install_member_text(original: &str, key: &str, value: &Value) -> Result<String, AdapterError> {
@@ -968,6 +1015,78 @@ pub fn install_hook_section(
             None => Ok(span::append_member(original, &parsed, key, desired)),
         }
     })
+}
+
+fn strip_plain(section: &Value, host: &str) -> Value {
+    let Some(events) = section.as_object() else {
+        return section.clone();
+    };
+    let mut kept = serde_json::Map::new();
+    for (event, handlers) in events {
+        match handlers.as_array() {
+            Some(entries) => {
+                let left: Vec<_> = entries
+                    .iter()
+                    .filter(|entry| {
+                        let handlers = entry_handlers(entry);
+                        handlers.is_empty() || !handlers.into_iter().all(|h| owns_plain(h, host))
+                    })
+                    .cloned()
+                    .collect();
+                if !left.is_empty() {
+                    kept.insert(event.clone(), Value::Array(left));
+                }
+            }
+            None => {
+                kept.insert(event.clone(), handlers.clone());
+            }
+        }
+    }
+    Value::Object(kept)
+}
+
+/// Removes plain tokenimum entries from the top-level hook section `key` (agy's `tokenimum`).
+///
+/// A section with no wrapped entry is removed whole. Otherwise only the plain entries go, wrapped
+/// and foreign ones keep their place, and the report carries `wrapped hooks left in place`.
+///
+/// # Errors
+/// Returns an adapter error for unsafe paths, a non-object root, malformed JSON, or filesystem
+/// failures. Dry runs perform no writes.
+pub fn uninstall_hook_section(
+    root: &Path,
+    path: &Path,
+    key: &str,
+    host: &str,
+    dry_run: bool,
+) -> Result<InstallReport, AdapterError> {
+    let report = uninstall_text_file(
+        root,
+        path,
+        dry_run,
+        &|original: &str| {
+            let parsed = span::parse(original)?;
+            if !parsed.object {
+                return Err(invalid("settings must be an object"));
+            }
+            let Some(node) = parsed.member(key) else {
+                return Ok(original.to_owned());
+            };
+            let current = node_value(original, node)?;
+            if !contains_wrapped(&current, host) {
+                return uninstall_member_text(original, key);
+            }
+            let stripped = strip_plain(&current, host);
+            if stripped == current {
+                Ok(original.to_owned())
+            } else {
+                Ok(span::replace_value(original, node, &stripped))
+            }
+        },
+        &json_same,
+        &json_empty,
+    )?;
+    note_wrapped(report, path, host)
 }
 
 /// Sets `env.<key>` inside a JSON settings file while preserving foreign keys byte-for-byte.
@@ -1237,7 +1356,7 @@ fn uninstall_flat_text(
         }
         let mut remove = Vec::new();
         for (index, element) in event.elements.iter().enumerate() {
-            if owns_handler(&node_value(&text, element)?, host) {
+            if owns_plain(&node_value(&text, element)?, host) {
                 remove.push(index);
             }
         }
@@ -1309,7 +1428,7 @@ pub fn uninstall_flat_hooks(
     seed: &[&str],
     dry_run: bool,
 ) -> Result<InstallReport, AdapterError> {
-    uninstall_with_backup(
+    let report = uninstall_with_backup(
         root,
         path,
         dry_run,
@@ -1318,7 +1437,8 @@ pub fn uninstall_flat_hooks(
         },
         &json_same,
         &json_empty,
-    )
+    )?;
+    note_wrapped(report, path, host)
 }
 
 #[cfg(test)]
