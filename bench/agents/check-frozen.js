@@ -18,6 +18,8 @@ const PATHS = [
   'bench/agents/run.js',
   'bench/agents/prepare.js',
   'bench/agents/lib.js',
+  'bench/agents/agy.js',
+  'bench/agents/arms.json',
   'bench/agents/policy.js',
   'bench/agents/tasks.sha256',
 ];

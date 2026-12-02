@@ -14,9 +14,11 @@ const id = '00000000-dead-beef-0000-' + Math.random().toString(16).slice(2, 14).
 const tpath = path.join(home, '.gemini', 'antigravity-cli', 'brain', id, '.system_generated', 'logs', 'transcript_full.jsonl');
 fs.mkdirSync(path.dirname(tpath), { recursive: true });
 
+const NATIVE = { session_start: 'SessionStart', prompt: 'PreInvocation', tool_done: 'PostToolUse', turn_end: 'Stop' };
 function fire(event, extra) {
+  if (process.env.FAKE_NO_HOOKS) return { status: 0 };
   return spawnSync('tkm-hook', ['--host', 'agy', '--event', event], {
-    input: JSON.stringify({ conversationId: id, transcriptPath: tpath, artifactDirectoryPath: path.dirname(path.dirname(path.dirname(tpath))), modelName: 'gemini-4-hydrogen-high', workspacePaths: [process.cwd()], lastUserInput: 'Fix sum()', ...extra }),
+    input: JSON.stringify({ hook_event_name: NATIVE[event], conversationId: id, transcriptPath: tpath, artifactDirectoryPath: path.dirname(path.dirname(path.dirname(tpath))), modelName: 'gemini-4-hydrogen-high', workspacePaths: [process.cwd()], lastUserInput: 'Fix sum()', ...extra }),
     encoding: 'utf8', env: process.env,
   });
 }

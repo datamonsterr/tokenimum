@@ -230,6 +230,11 @@ function readTokenimumStats(dbPath) {
     keepalive_pings: 0,
     context_budget_events: 0,
     model_routing_events: 0,
+    context_budget_crossings: 0,
+    context_budget_state_written: 0,
+    context_budget_warnings: 0,
+    compactions: 0,
+    state_files: 0,
   };
   if (!fs.existsSync(dbPath)) return empty;
   const py = [
@@ -240,11 +245,17 @@ function readTokenimumStats(dbPath) {
     'ka = c.execute("SELECT COUNT(*) FROM events WHERE kind LIKE \'%keepalive%\'").fetchone()[0]',
     'cb = c.execute("SELECT COUNT(*) FROM events WHERE kind LIKE \'%context_budget%\' OR kind LIKE \'%budget%\'").fetchone()[0]',
     'mr = c.execute("SELECT COUNT(*) FROM events WHERE kind LIKE \'%model_routing%\' OR kind LIKE \'%route%\'").fetchone()[0]',
-    'print(json.dumps({"available":True,"sessions":sess,"ledger_cost_usd":float(led[0]+led[2]),"overhead_tokens":int(led[1]),"overhead_cost_usd":float(led[2]),"keepalive_pings":int(ka),"context_budget_events":int(cb),"model_routing_events":int(mr)}))',
+    'k = lambda n: c.execute("SELECT COUNT(*) FROM events WHERE kind = ?", (n,)).fetchone()[0]',
+    'tk = c.execute("SELECT COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0) FROM ledger").fetchone()',
+    'print(json.dumps({"available":True,"sessions":sess,"ledger_cost_usd":float(led[0]+led[2]),"overhead_tokens":int(led[1]),"overhead_cost_usd":float(led[2]),"keepalive_pings":int(ka),"context_budget_events":int(cb),"model_routing_events":int(mr),"context_budget_crossings":k("context_budget.crossed"),"context_budget_state_written":k("context_budget.state_written"),"context_budget_warnings":k("context_budget.warning"),"compactions":k("context_budget.compacted"),"ledger_tokens":{"input":int(tk[0]),"output":int(tk[1]),"cache_read":int(tk[2]),"cache_write":int(tk[3])}}))',
   ].join('\n');
   const r = spawnSync('python3', ['-c', py, dbPath], { encoding: 'utf8' });
   if (r.status !== 0) return empty;
-  try { return JSON.parse(r.stdout); } catch (_) { return empty; }
+  let stats;
+  try { stats = JSON.parse(r.stdout); } catch (_) { return empty; }
+  // State files written by context_budget live next to the db under context-state/.
+  stats.state_files = walk(path.join(path.dirname(dbPath), 'context-state'), () => true).length;
+  return stats;
 }
 
 async function runCell(cell, ctx) {
@@ -368,6 +379,8 @@ async function runCell(cell, ctx) {
     // Run Codex (or fake-codex in dry-run)
     const t0 = Date.now();
     if (isAgy && ctx.opts.dryRun) env.FAKE_AGY_ACCOUNT = account.name;
+    // Never let a stand-in fire the machine's real tkm-hook (it would autostart a stray tkmd).
+    if (ctx.opts.dryRun && !ctx.opts.tkmBinDir) env.FAKE_NO_HOOKS = '1';
     const agentBin = (isAgy && !ctx.opts.dryRun && account.binary) || ctx.opts.codexBin;
     const codexArgs = isAgy
       ? (ctx.opts.dryRun ? ['-p', task.prompt, '--output-format', 'json'] : AGY.agyArgs({ prompt: task.prompt, model: ctx.opts.model, timeoutMin: task.timeout_min }))
@@ -517,6 +530,7 @@ async function main() {
     return;
   }
 
+  if (isAgy && !opts.dryRun && !opts.tkmBinDir) die('tkm release binaries not found: pass --tkm-bin-dir <dir with tkm, tkmd, tkm-hook> (v0.1.3 release)');
   const fz = checkFrozen();
   if (!fz.ok && !opts.allowUnfrozen) {
     console.error(`run.js: refusing to run: ${fz.reason}\n(--allow-unfrozen for development only)`);

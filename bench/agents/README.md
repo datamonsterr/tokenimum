@@ -98,3 +98,27 @@ Each `<out>/<arm>__<task>__r<n>/` directory stores:
 ```bash
 node --test bench/agents/tests/test_bench.js
 ```
+
+## Running on Antigravity (`agy`) accounts
+
+`--agent agy` runs the same frozen tasks, arms and anti-cheat on Antigravity CLI subscription accounts (agy 1.5.21). Arms are `off`, `context_budget`, `all` (= existing features + `context_budget`); `cache_keepalive` and `model_routing` render as `N/A (subscription login, ADR 0054)`. USD cost is N/A; the measure is tokens (`usage.total_tokens` = input + cache reads + output, plus `thinking_tokens`), wall time and weekly quota used.
+
+- **Model**: pinned with `--model gemini-4-hydrogen-high` (Gemini 4 Hydrogen (High)), which is what `agy models` offers and what agy picks when no model is set. The `Gemini 3.8 Flash (High)` string in the accounts' `settings.json` is retired and rejected by agy 1.5.21. Recorded per cell.
+- **Accounts**: `--accounts agy-1,agy-2,agy-3,agy-4` reads `~/.config/so/accounts/<name>.toml` (`home`, `binary`; the binary is the `agy-warp` WARP wrapper). Cells alternate across accounts (`assignAccount`), and `cell.json` records `account`.
+- **Isolation**: fresh `HOME` per cell. Only `.gemini/antigravity-cli/antigravity-oauth-token`, `.gemini/antigravity-cli/installation_id` and `.config/antigravity/credential-user-scope` are copied from the account home (read only, mode 0600, token strings redacted from every saved artifact). Nothing else of the account dir, `~/.gemini`, `~/.config/tokenimum` or the machine's `tkmd` is touched.
+- **tokenimum**: the v0.1.3 release binaries (`--tkm-bin-dir`, default `~/.cache/tkm-bench/bin/v0.1.3`); per cell an isolated `tkmd`, `tkm features on|off`, and `tkm init --yes --only agy --host agy --home $HOME/.gemini` run from the cell HOME (so hooks never land in the workspace). `cell.json` records `tkm_version`; `tkm-ledger.json` has sessions, context_budget crossings / state_written / warnings / compactions, state files, ledger tokens.
+- **Invocation**: `agy-warp -p <prompt> --output-format json --dangerously-skip-permissions --model <m> --print-timeout <task timeout>`. Usage comes from the json result (`usage.input_tokens` excludes cache reads), falling back to the session `transcript_full.jsonl` (PLANNER_RESPONSE records) if the json is missing. The transcript also feeds the leak scan (`run_command` -> Bash, `read_url*`/`search_web` -> WebFetch/WebSearch).
+- **Rounds and quota guard**: cells run in rounds of up to 4, at most one per account (so cap = 1). Before each round `so account list --json` is read; the run STOPS cleanly (exit 3) if any account in the round is not `ok` or has weekly headroom below `--min-weekly-pct` (default 20). Headroom before and after every round is appended to `<out>/quota.jsonl` and each `cell.json` gets `quota.{before,after,used}` and `quota_used_pct` (weekly percentage points). Note the delta includes any other `so` runs active on the same account.
+- **Resumable**: completed cells (`cell.json` present) are skipped; rerun the same command after a guard stop. `RESULTS.md` is rewritten at the end of every invocation.
+
+```bash
+# free dry run with fake agy / fake so
+node bench/agents/run.js --agent agy --dry-run --runs 1
+# estimate (tokens, wall time)
+node bench/agents/estimate.js --agent agy --accounts 4 --runs 3 --parallel 4
+# real run (see the PR for the exact command)
+node bench/agents/run.js --agent agy --accounts agy-1,agy-2,agy-3,agy-4 --parallel 4 --runs 3 \
+  --tkm-bin-dir ~/.cache/tkm-bench/bin/v0.1.3 --out bench/agents/raw/agy-run-01
+```
+
+Tests: `node --test bench/agents/tests/*.js` (Node 24 does not accept the bare directory).

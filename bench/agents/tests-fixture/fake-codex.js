@@ -19,6 +19,7 @@ const dd = String(now.getUTCDate()).padStart(2, '0');
 
 // Exercise tkm-hook if present so the isolated tkmd records a real session + turn!
 function fireHook(event, payload) {
+  if (process.env.FAKE_NO_HOOKS) return { status: 0 };
   const r = spawnSync('tkm-hook', ['--host', 'codex', '--event', event], {
     input: JSON.stringify(payload),
     encoding: 'utf8',

@@ -1,11 +1,13 @@
 {
-  "sha256": "8460c2a84b566c7d43101197ebf1b6913be72b6af7a799516b128d4aac023489",
-  "frozen_at": "2026-12-01",
+  "sha256": "ead95b0d7f5f77afa5c99d2aabfa7e6b36e6f4d0501b6747562ac8a89efde25a",
+  "frozen_at": "2026-12-02",
   "files": {
-    "bench/agents/lib.js": "d2cd4c40e23cebdf4b69db33b30e33b3e3188ae2e995af096ab01f58c75dda7d",
-    "bench/agents/policy.js": "e4defd0a8d17c19b468cadb70a0309c4b70de6c1f8a60cc048357c2f41bcfa39",
+    "bench/agents/agy.js": "31a61ad3476fb2680d8599c2371afb3cb04cf853097a6e3d1dd3256e44520562",
+    "bench/agents/arms.json": "f7ba3df6baa0864910aae97af8a841c94046caea3ec23f576c3a30365a92b5f1",
+    "bench/agents/lib.js": "874d2e148190e1b44221dde27f80864ca39591e30651d8bf8f34111ed39af20a",
+    "bench/agents/policy.js": "9a74ff3000401ac3a6cc975bedcc93c708d0c8ee66d61523fad98c4e086a7b36",
     "bench/agents/prepare.js": "115eeabb9eeefe2a12589dcdb1e7e1e2bd1ad40e026201d3693be3029bd06ce0",
-    "bench/agents/run.js": "286150e87cbf80bb817b555398dad430d530d44f762f8efbdfdbd470fe073497",
+    "bench/agents/run.js": "93c43d8b650aab170c02930727dafd65b8a442d9ed2d58fc60269992e026e33d",
     "bench/agents/tasks.sha256": "ae7f6006549fcad6cdba7150f85aab2504d6e98a11b19b390adb3e4481fe9aa5",
     "bench/agents/tasks/js-commander-helpgroup/VERIFY.md": "c327c9e23e008d7a56ebbb9f55d1f55530fecb471bfe8c34dcef5f3c82bef5cd",
     "bench/agents/tasks/js-commander-helpgroup/gold.patch": "0bb03be29231b28a90bc6615e7d08577127a62a5c7c095a2f7882c5b5d2a7c83",
