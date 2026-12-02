@@ -123,3 +123,19 @@ node bench/agents/run.js --agent agy --accounts agy-1,agy-2,agy-3,agy-4 --parall
 ```
 
 Tests: `node --test bench/agents/tests/*.js` (Node 24 does not accept the bare directory).
+
+## Running on Codex accounts
+
+`--agent codex` runs the same frozen tasks, arms (`off`, `context_budget`, `all`; `cache_keepalive` and `model_routing` render as `N/A on Codex (plan login refused, ADR 0054)`) and anti-cheat on Codex CLI (`gpt-6.2`) `so`-managed plan accounts. USD cost is `N/A (plan login)`; the measure is tokens, wall time, weekly quota used, and host compaction metrics (`cell.json` `codex: { compactions, post_compaction_injected, state_file_refs, auto_compact_limit }`).
+
+- **Accounts**: `--accounts codex-1,codex-2,codex-3,codex-4` reads `~/.config/so/accounts/<name>.toml` (`harness = "codex"`, `home` with `~` expanded). Legacy `--accounts <file.json>` is also supported.
+- **Isolation & auth refresh**: fresh `HOME` and `CODEX_HOME` per cell (copying only `auth.json` with mode `0600`). If Codex refreshes `auth.json` during the cell and the source `auth.json` is unchanged, the refreshed file is atomically written back (`0600`).
+- **Rounds, quota guard & disk guard**: cells run in rounds of up to 4 (at most one per account). Before each round, free disk space (`--min-free-gb`, default `8`) and `so account list --json` (`--min-weekly-pct`, default `20`) are checked; the run stops cleanly (exit `3`) if either guard trips.
+
+```bash
+# free dry run with fake codex / fake so
+node bench/agents/run.js --agent codex --dry-run --runs 1
+# real run on so-managed Codex accounts
+node bench/agents/run.js --agent codex --accounts codex-1,codex-2,codex-3,codex-4 --parallel 4 --runs 3 \
+  --tkm-bin-dir ~/.cache/tkm-bench/bin/v0.1.5 --out bench/agents/raw/codex-run-01
+```

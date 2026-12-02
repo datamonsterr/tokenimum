@@ -1,0 +1,35 @@
+[
+  {
+    "name": "codex-1",
+    "harness": "codex",
+    "signed_in": "yes",
+    "enabled": true,
+    "cap": 1,
+    "active_runs": 0,
+    "headroom": {
+      "default": "ok 5h 100% wk 87%"
+    }
+  },
+  {
+    "name": "codex-2",
+    "harness": "codex",
+    "signed_in": "yes",
+    "enabled": true,
+    "cap": 1,
+    "active_runs": 0,
+    "headroom": {
+      "default": "default: cooldown until 2026-12-05T18:00:01+00:00"
+    }
+  },
+  {
+    "name": "codex-3",
+    "harness": "codex",
+    "signed_in": "yes",
+    "enabled": true,
+    "cap": 1,
+    "active_runs": 1,
+    "headroom": {
+      "default": "ok 5h 92% wk 18%"
+    }
+  }
+]
