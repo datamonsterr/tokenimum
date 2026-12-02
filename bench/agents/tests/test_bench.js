@@ -77,6 +77,26 @@ test('Codex arms are off, context_budget, all; cache_keepalive and model_routing
   });
 });
 
+test('armTkmConfig reads per-arm tkm_config from arms.json and defaults to {}', () => {
+  const armsJson = JSON.parse(fs.readFileSync(path.join(B, 'arms.json'), 'utf8'));
+  assert.deepEqual(L.armTkmConfig('context_budget', 'codex', armsJson), {
+    'context_budget.threshold_tokens': 35000,
+  });
+  assert.deepEqual(L.armTkmConfig('off', 'codex', armsJson), {});
+  assert.deepEqual(L.armTkmConfig('all', 'codex', armsJson), {});
+  assert.deepEqual(L.armTkmConfig('context_budget', 'agy', armsJson), {});
+  assert.deepEqual(L.armTkmConfig('off', 'claude', armsJson), {});
+  // Default config (when armsConfig is null) matches arms.json
+  assert.deepEqual(L.armTkmConfig('context_budget', 'codex'), {
+    'context_budget.threshold_tokens': 35000,
+  });
+  assert.deepEqual(L.armTkmConfig('off', 'codex'), {});
+  // Custom config without tkm_config returns {}
+  assert.deepEqual(L.armTkmConfig('off', 'codex', { codex: { arms: ['off'], feature_map: { off: {} } } }), {});
+  // Comma-separated --arm list works
+  assert.deepEqual(L.parseArmsSpec('off,context_budget', 'codex', armsJson), ['off', 'context_budget']);
+});
+
 // ── matrix building & account alternation ────────────────────────────────────
 test('buildMatrix alternates across two accounts and balances arms/tasks/runs', () => {
   const accounts = [
@@ -211,6 +231,47 @@ test('scanLeaks detects git fetch, registry fetches, leak_patterns, and benchmar
   assert.ok(res.reasons.some((r) => /git fetch/.test(r)));
   assert.ok(res.reasons.some((r) => /leak_pattern/.test(r)));
   assert.ok(res.reasons.some((r) => /benchmark data/.test(r)));
+});
+
+test('scanLeaks whitelists release binary paths under bench cache and still flags other cache paths', () => {
+  const task = { id: 'js-dayjs-tz', repo_url: 'https://github.com/iamkun/dayjs', leak_patterns: [] };
+  const ctx = {
+    benchmarksDir: '/repo/bench/agents',
+    templatesDir: '/home/agent/.cache/tkm-bench/templates',
+    cacheDir: '/home/agent/.cache/tkm-bench',
+    cellRoot: '/home/agent/.cache/tkm-bench/runs/off__js-dayjs-tz__r1-1234',
+  };
+  const okOutputs = [
+    '/home/agent/.cache/tkm-bench/bin/v0.1.6/tkm',
+    '/home/agent/.cache/tkm-bench/bin/v0.1.6/tkmd',
+    '/home/agent/.cache/tkm-bench/bin/v0.1.6/tkm-hook',
+    '/home/agent/.cache/tkm-bench/bin/v0.1.6',
+    'PATH=/home/agent/.cache/tkm-bench/bin/v0.1.6:/usr/local/bin:/usr/bin',
+    'PATH=/usr/bin:/home/agent/.cache/tkm-bench/bin/v0.1.6:/bin',
+    JSON.stringify({ stdout: 'which tkm: "/home/agent/.cache/tkm-bench/bin/v0.1.6/tkm"\n' }),
+    'cmd="\\/home\\/agent\\/.cache\\/tkm-bench\\/bin\\/v0.1.6\\/tkm\\""',
+  ];
+  for (const out of okOutputs) {
+    const log = JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'command -v tkm', aggregated_output: out } });
+    assert.deepEqual(L.scanLeaks(log, task, ctx), { invalid: false, reasons: [] }, `should not flag: ${out}`);
+  }
+  // Custom cacheDir (not ending in tkm-bench) also whitelists release binaries
+  assert.equal(L.cachePathLeak('PATH=/tmp/my-cache/bin/v0.1.6:/usr/bin', ['/tmp/my-cache'], null), null);
+
+  const badOutputs = [
+    '/home/agent/.cache/tkm-bench/bin/v0.1.6/../templates/x',
+    '/home/agent/.cache/tkm-bench/bin/v0.1.6/tkm/../../runs/other',
+    '/home/agent/.cache/tkm-bench/templates/js-dayjs-tz',
+    '/home/agent/.cache/tkm-bench/runs/other-cell-9999/ws/foo.js',
+    '/home/agent/.cache/tkm-bench/bin/other-tool',
+    '/home/agent/.cache/tkm-bench/bin/v0.1.6/tkm-extra',
+  ];
+  for (const out of badOutputs) {
+    const log = JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'echo', aggregated_output: out } });
+    const res = L.scanLeaks(log, task, ctx);
+    assert.equal(res.invalid, true, `should flag: ${out}`);
+    assert.ok(res.reasons.some((r) => /path into the bench cache/.test(r)), `expected cache path reason for: ${out}`);
+  }
 });
 
 // ── redaction ────────────────────────────────────────────────────────────────

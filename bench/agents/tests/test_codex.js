@@ -156,3 +156,88 @@ test('syncRefreshedAuth writes back only when cell changed and source is unchang
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// ── 8. Per-arm tkm_config in run.js dry-run ──────────────────────────────────
+test('run.js applies arm tkm_config before features/init, records cell.json + tkm-config.txt, and fails loudly on non-zero', () => {
+  const { execFileSync } = require('child_process');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tkm-cfg-dry-'));
+  try {
+    const binDir = path.join(tmp, 'bin');
+    const outDir = path.join(tmp, 'out');
+    const orderLog = path.join(tmp, 'order.log');
+    fs.mkdirSync(binDir, { recursive: true });
+
+    // Stub tkm that logs invocation order and writes model_auto_compact_token_limit on init
+    const stubTkm = `#!/usr/bin/env node
+const fs = require('fs');
+const path = require('path');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(orderLog)}, args.join(' ') + '\\n');
+if (args[0] === '--version') { console.log('tkm 0.1.6-stub'); process.exit(0); }
+if (args[0] === 'config' && args[1] === 'set') {
+  if (process.env.STUB_TKM_CONFIG_FAIL === '1') { console.error('bad config key'); process.exit(2); }
+  const cfgDir = path.join(process.env.XDG_CONFIG_HOME, 'tokenimum');
+  fs.mkdirSync(cfgDir, { recursive: true });
+  fs.writeFileSync(path.join(cfgDir, 'threshold.txt'), args[4]);
+  console.log('set ' + args[3] + '=' + args[4]);
+  process.exit(0);
+}
+if (args[0] === 'features' && args[1] === 'list') { console.log('{}'); process.exit(0); }
+if (args[0] === 'init') {
+  const thFile = path.join(process.env.XDG_CONFIG_HOME, 'tokenimum', 'threshold.txt');
+  if (fs.existsSync(thFile)) {
+    const v = fs.readFileSync(thFile, 'utf8').trim();
+    fs.writeFileSync(path.join(process.env.CODEX_HOME, 'config.toml'), 'model_auto_compact_token_limit = ' + v + '\\n');
+  }
+  console.log('init ok');
+  process.exit(0);
+}
+process.exit(0);
+`;
+    fs.writeFileSync(path.join(binDir, 'tkm'), stubTkm, { mode: 0o755 });
+    fs.writeFileSync(path.join(binDir, 'tkmd'), '#!/bin/sh\nsleep 30\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(binDir, 'tkm-hook'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    execFileSync(process.execPath, [
+      path.join(B, 'run.js'),
+      '--agent', 'codex',
+      '--dry-run',
+      '--arm', 'off,context_budget',
+      '--runs', '1',
+      '--tkm-bin-dir', binDir,
+      '--out', outDir,
+    ], { encoding: 'utf8' });
+
+    const offCell = JSON.parse(fs.readFileSync(path.join(outDir, 'off__toy__r1', 'cell.json'), 'utf8'));
+    const cbCell = JSON.parse(fs.readFileSync(path.join(outDir, 'context_budget__toy__r1', 'cell.json'), 'utf8'));
+    assert.deepEqual(offCell.tkm_config, {});
+    assert.deepEqual(cbCell.tkm_config, { 'context_budget.threshold_tokens': 35000 });
+    assert.equal(cbCell.codex.auto_compact_limit, 35000);
+    assert.equal(offCell.codex.auto_compact_limit, null);
+    assert.match(fs.readFileSync(path.join(outDir, 'context_budget__toy__r1', 'tkm-config.txt'), 'utf8'), /context_budget\.threshold_tokens 35000/);
+
+    // Verify config set ran BEFORE features and init
+    const calls = fs.readFileSync(orderLog, 'utf8').trim().split('\n');
+    const setIdx = calls.findIndex((c) => c.startsWith('config set --global context_budget.threshold_tokens 35000'));
+    const featIdx = calls.findIndex((c, i) => i > setIdx && c.startsWith('features '));
+    const initIdx = calls.findIndex((c, i) => i > setIdx && c.startsWith('init '));
+    assert.ok(setIdx >= 0, 'config set was called');
+    assert.ok(featIdx > setIdx && initIdx > featIdx, 'config set ran before features and init');
+
+    // Non-zero exit from tkm config set must fail loudly
+    const failOut = path.join(tmp, 'out-fail');
+    assert.throws(() => {
+      execFileSync(process.execPath, [
+        path.join(B, 'run.js'),
+        '--agent', 'codex',
+        '--dry-run',
+        '--arm', 'context_budget',
+        '--runs', '1',
+        '--tkm-bin-dir', binDir,
+        '--out', failOut,
+      ], { encoding: 'utf8', env: { ...process.env, STUB_TKM_CONFIG_FAIL: '1' } });
+    });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

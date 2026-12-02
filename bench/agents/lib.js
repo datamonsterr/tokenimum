@@ -17,6 +17,11 @@ const DEFAULT_AGENT_ARMS = {
       context_budget: { cache_keepalive: false, context_budget: true, model_routing: false },
       all: { cache_keepalive: false, context_budget: true, model_routing: false },
     },
+    tkm_config: {
+      context_budget: {
+        'context_budget.threshold_tokens': 35000,
+      },
+    },
     na_arms: {
       cache_keepalive: 'N/A on Codex (plan login refused, ADR 0054)',
       model_routing: 'N/A on Codex (plan login refused, ADR 0054)',
@@ -28,6 +33,11 @@ const DEFAULT_AGENT_ARMS = {
       off: { cache_keepalive: false, context_budget: false, model_routing: false },
       context_budget: { cache_keepalive: false, context_budget: true, model_routing: false },
       all: { cache_keepalive: false, context_budget: true, model_routing: false },
+    },
+    tkm_config: {
+      context_budget: {
+        'context_budget.threshold_tokens': 35000,
+      },
     },
     na_arms: {
       cache_keepalive: 'N/A (subscription login, ADR 0054)',
@@ -98,6 +108,12 @@ function armFeatures(arm, agent = 'codex', armsConfig = null) {
   return { ...spec.feature_map[arm] };
 }
 
+function armTkmConfig(arm, agent = 'codex', armsConfig = null) {
+  const spec = agentSpec(agent, armsConfig);
+  const map = spec.tkm_config && spec.tkm_config[arm];
+  return map && typeof map === 'object' ? { ...map } : {};
+}
+
 function parseArmsSpec(spec, agent = 'codex', armsConfig = null) {
   const allowed = armsForAgent(agent, armsConfig);
   if (!spec || spec === 'all-arms' || spec === 'matrix') return allowed;
@@ -137,11 +153,12 @@ function buildMatrix({ arms, tasks, runs, accounts, agent = 'codex', armsConfig 
   for (let ai = 0; ai < arms.length; ai++) {
     const arm = arms[ai];
     const features = armFeatures(arm, agent, armsConfig);
+    const tkm_config = armTkmConfig(arm, agent, armsConfig);
     for (let ti = 0; ti < tasks.length; ti++) {
       const task = tasks[ti];
       for (let r = 1; r <= runs; r++) {
         const account = assignAccount(accounts, ai, ti, r - 1);
-        matrix.push({ arm, task, run: r, account, features });
+        matrix.push({ arm, task, run: r, account, features, tkm_config });
       }
     }
   }
@@ -379,12 +396,14 @@ function transcriptSegments(jsonl) {
   return segs;
 }
 
+const RELEASE_BIN_RE = /^(?:\\)?\/bin(?:\\)?\/v\d+\.\d+\.\d+(?:(?:\\)?\/(?:tkm|tkmd|tkm-hook))?(?:$|[\s"':\\])/;
+
 function cachePathLeak(text, bases, own) {
   for (const base of bases) {
     let i = text.indexOf(base);
     while (i >= 0) {
       const after = text.slice(i + base.length, i + base.length + 300);
-      if (!/^[\w-]/.test(after)) {
+      if (!/^[\w-]/.test(after) && !RELEASE_BIN_RE.test(after)) {
         const m = /^\/runs\/([^/\s"'\\]+)/.exec(after);
         if (!(own && m && m[1] === own)) return base + after.split(/[\s"'\\]/)[0].slice(0, 40);
       }
@@ -695,7 +714,7 @@ function syncRefreshedAuth({ srcAuth, dstAuth, origBuf }) {
 module.exports = {
   ARMS, DEFAULT_AGENT_ARMS, FEATURES, MODEL_PRICES_PER_M,
   median, spread, sum,
-  armsForAgent, naArmsForAgent, armFeatures, parseArmsSpec,
+  armsForAgent, naArmsForAgent, armFeatures, armTkmConfig, parseArmsSpec,
   selectAccounts, assignAccount, buildMatrix,
   parseCodexJsonl, codexUsage, estimateTokenCostUsd,
   globToRegex, matchesAnyGlob, parsePorcelain, planTestReset, decideGrade, runWithRetry, formatAttempts,

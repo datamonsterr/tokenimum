@@ -364,8 +364,19 @@ async function runCell(cell, ctx) {
     let tkmVersion = null;
     let hookShim = false;
     let tkmdHandle = null;
+    const tkmConfig = cell.tkm_config ? { ...cell.tkm_config } : L.armTkmConfig(arm, ctx.opts.agent, ctx.armsConfig);
     if (ctx.opts.tkmBinDir) {
       const tkmBin = path.join(ctx.opts.tkmBinDir, 'tkm');
+      const cfgLines = [];
+      for (const [key, val] of Object.entries(tkmConfig)) {
+        const r = spawnSync(tkmBin, ['config', 'set', '--global', key, String(val)], { cwd: ws, env: cellEnv, encoding: 'utf8' });
+        cfgLines.push(`$ tkm config set --global ${key} ${String(val)} (exit ${r.status})\n${r.stdout || ''}${r.stderr || ''}`);
+        if (r.status !== 0) {
+          put('tkm-config.txt', cfgLines.join('\n'));
+          throw new Error(`tkm config set --global ${key} ${String(val)} failed: ${r.stderr || r.stdout || `exit ${r.status}`}`);
+        }
+      }
+      if (cfgLines.length) put('tkm-config.txt', cfgLines.join('\n'));
       for (const [feat, enabled] of Object.entries(features)) {
         const r = spawnSync(tkmBin, ['features', enabled ? 'on' : 'off', feat], { cwd: ws, env: cellEnv, encoding: 'utf8' });
         if (r.status !== 0) throw new Error(`tkm features ${enabled ? 'on' : 'off'} ${feat} failed: ${r.stderr}`);
@@ -491,6 +502,7 @@ async function runCell(cell, ctx) {
     let out = {
       arm,
       features,
+      tkm_config: tkmConfig,
       task: task.id,
       run,
       account: account.name,
