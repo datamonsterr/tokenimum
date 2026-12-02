@@ -337,6 +337,14 @@ async function runCell(cell, ctx) {
     const tpl = path.join(ctx.opts.templatesDir, task.id);
     if (!fs.existsSync(tpl)) throw new Error(`template missing: ${tpl} (run prepare.js)`);
     execFileSync('cp', ['-a', tpl, ws]);
+    // A venv built inside the template embeds the template path (shebangs, pyvenv.cfg); the agent would
+    // print it and trip the leak scan. Point it at the workspace instead.
+    for (const f of walk(path.join(ws, '.venv'), (p) => /\/(pyvenv\.cfg|bin\/[^/]+)$/.test(p))) {
+      const buf = fs.readFileSync(f);
+      if (buf.length > (1 << 20) || buf.subarray(0, 8192).includes(0)) continue;
+      const txt = buf.toString('utf8');
+      if (txt.includes(tpl)) fs.writeFileSync(f, txt.split(tpl).join(ws));
+    }
     for (const r of git(ws, 'remote').stdout.split('\n').filter(Boolean)) git(ws, 'remote', 'remove', r);
     for (const t of git(ws, 'tag', '-l').stdout.split('\n').filter(Boolean)) git(ws, 'tag', '-d', t);
     if (task.fix_commit && git(ws, 'cat-file', '-e', `${task.fix_commit}^{commit}`).status === 0) {
