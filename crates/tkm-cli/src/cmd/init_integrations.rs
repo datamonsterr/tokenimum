@@ -3,10 +3,7 @@
 use super::init::state;
 use crate::{cli::InitArgs, ctx::Ctx, error::CliError};
 use serde::Deserialize;
-use std::{
-    io::{BufRead, Write},
-    path::PathBuf,
-};
+use std::io::{BufRead, Write};
 use tkm_config::config::{EffectiveConfig, LoadInputs};
 use tkm_integrations::{
     detect::{AdapterState, Mode, Probe},
@@ -59,15 +56,8 @@ pub(crate) fn account_homes(ctx: &Ctx<'_>, args: &InitArgs) -> Result<Vec<Accoun
     if !args.superorchestrator {
         return Ok(Vec::new());
     }
-    let directory = state::env(ctx, "SUPERORCHESTRATOR_CONFIG_DIR").map_or_else(
-        || {
-            state::env(ctx, "XDG_CONFIG_HOME").map_or_else(
-                || state::home(ctx).map(|home| home.join(".config/superorchestrator")),
-                |path| Ok(PathBuf::from(path).join("superorchestrator")),
-            )
-        },
-        |path| Ok(PathBuf::from(path)),
-    )?;
+    let env: std::collections::BTreeMap<_, _> = ctx.env.iter().cloned().collect();
+    let directory = superorchestrator::config_dir(&env, &state::home(ctx)?);
     let directory = ctx.cwd.join(directory);
     let mut homes = superorchestrator::account_homes(&directory);
     homes.retain(|account| {

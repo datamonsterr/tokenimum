@@ -166,24 +166,18 @@ impl Probe {
     pub fn detect(&self, name: &str, mode: Mode) -> AdapterStatus {
         let failure = if mode == Mode::Off {
             Some("disabled by configuration")
-        } else if let Some(bin) = process::binary(&self.path, name) {
+        } else if let Some(bin) = if name == "superorchestrator" || name == "so" {
+            process::so_binary(&self.path)
+        } else {
+            process::binary(&self.path, name)
+        } {
             if mode == Mode::On {
                 None
             } else {
                 let config = match name {
-                    "superorchestrator" => self
-                        .env
-                        .get("SUPERORCHESTRATOR_CONFIG_DIR")
-                        .map_or_else(
-                            || {
-                                self.env
-                                    .get("XDG_CONFIG_HOME")
-                                    .map_or_else(|| self.home.join(".config"), PathBuf::from)
-                                    .join("superorchestrator")
-                            },
-                            PathBuf::from,
-                        )
-                        .is_dir(),
+                    "superorchestrator" | "so" => {
+                        crate::superorchestrator::config_dir(&self.env, &self.home).is_dir()
+                    }
                     "otherskill" => {
                         self.home
                             .join(".config/otherskill/otherskill.config.json")
