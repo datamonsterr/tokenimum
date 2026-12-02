@@ -269,3 +269,60 @@ fn stored_fallback_from_missing_hooks_does_not_block_install() {
     fixture.run(&["doctor"]);
     assert!(!store.host_fold_only(Host::Claude).unwrap());
 }
+
+fn skill_file(fixture: &Fixture) -> std::path::PathBuf {
+    fixture.home.join(".claude/skills/tokenimum/SKILL.md")
+}
+
+fn claude_fold_only(fixture: &Fixture) -> bool {
+    tkm_store::Store::open(&fixture.paths.db)
+        .unwrap()
+        .host_fold_only(tkm_proto::Host::Claude)
+        .unwrap()
+}
+
+fn restamp(fixture: &Fixture, version: &str) {
+    let path = skill_file(fixture);
+    let text = fs::read_to_string(&path).unwrap();
+    let current = format!("version={} ", env!("CARGO_PKG_VERSION"));
+    assert!(text.contains(&current), "{text}");
+    fs::write(path, text.replace(&current, &format!("version={version} "))).unwrap();
+}
+
+#[test]
+fn doctor_accepts_a_skill_that_differs_only_in_version() {
+    let fixture = Fixture::new();
+    fixture.init();
+    restamp(&fixture, "0.0.1");
+    let report = stdout(&fixture.run(&["doctor"]));
+    assert!(report.contains("ok claude skill:"), "{report}");
+    assert!(!report.contains("fail claude skill"), "{report}");
+    assert!(!claude_fold_only(&fixture));
+}
+
+#[test]
+fn doctor_warns_on_a_changed_skill_body_without_a_fallback() {
+    let fixture = Fixture::new();
+    fixture.init();
+    let path = skill_file(&fixture);
+    let text = fs::read_to_string(&path).unwrap() + "- `tkm old`: removed command.\n";
+    fs::write(path, text).unwrap();
+    let output = fixture.run(&["doctor"]);
+    let report = stdout(&output);
+    assert!(
+        report.contains("warn claude skill: outdated; run tkm init"),
+        "{report}"
+    );
+    assert!(!claude_fold_only(&fixture));
+}
+
+#[test]
+fn doctor_keeps_hook_health_when_the_skill_is_missing() {
+    let fixture = Fixture::new();
+    fixture.init();
+    fs::remove_file(skill_file(&fixture)).unwrap();
+    let report = stdout(&fixture.run(&["doctor"]));
+    assert!(report.contains("fail claude skill:"), "{report}");
+    assert!(report.contains("ok claude hooks:"), "{report}");
+    assert!(!claude_fold_only(&fixture));
+}
