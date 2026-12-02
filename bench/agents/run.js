@@ -89,7 +89,7 @@ function parseArgs(argv) {
       case '--min-weekly-pct': o.minWeeklyPct = Number(need(i++)); break;
       case '--tasks-dir': o.tasksDir = path.resolve(need(i++)); break;
       case '--templates-dir': o.templatesDir = path.resolve(need(i++)); break;
-      case '--codex-bin': case '--agent-bin': o.codexBin = need(i++); break;
+      case '--codex-bin': case '--agent-bin': o.codexBin = need(i++); o.binExplicit = true; break;
       case '--tkm-bin-dir': o.tkmBinDir = path.resolve(need(i++)); break;
       case '--prices': o.prices = JSON.parse(need(i++)); break;
       case '--prices-file': o.pricesFile = path.resolve(need(i++)); break;
@@ -399,7 +399,7 @@ async function runCell(cell, ctx) {
     if (isAgy && ctx.opts.dryRun) env.FAKE_AGY_ACCOUNT = account.name;
     // Never let a stand-in fire the machine's real tkm-hook (it would autostart a stray tkmd).
     if (ctx.opts.dryRun && !ctx.opts.tkmBinDir) env.FAKE_NO_HOOKS = '1';
-    const agentBin = (isAgy && !ctx.opts.dryRun && account.binary) || ctx.opts.codexBin;
+    const agentBin = (isAgy && !ctx.opts.dryRun && !ctx.opts.binExplicit && account.binary) || ctx.opts.codexBin;
     const codexArgs = isAgy
       ? (ctx.opts.dryRun ? ['-p', task.prompt, '--output-format', 'json'] : AGY.agyArgs({ prompt: task.prompt, model: ctx.opts.model, timeoutMin: task.timeout_min }))
       : ctx.opts.dryRun
@@ -518,6 +518,7 @@ async function main() {
   const ids = L.selectTasks(opts.tasks, allIds, loadSets(opts.tasksDir));
   if (!ids.length) die('no tasks selected');
   const tasks = ids.map((id) => loadTask(opts.tasksDir, id));
+  if (opts.agent === 'agy' && opts.estimate) for (const t of tasks) t.est_tokens = AGY.TOKEN_PROFILE[t.session_kind || 'short'] || AGY.TOKEN_PROFILE.short;
 
   let accounts;
   const isAgy = opts.agent === 'agy';

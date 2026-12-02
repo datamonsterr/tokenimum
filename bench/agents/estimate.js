@@ -109,6 +109,7 @@ if (require.main === module) {
   const o = parseArgs(process.argv.slice(2));
   const armsConfig = o.armsFile ? JSON.parse(fs.readFileSync(o.armsFile, 'utf8')) : null;
   const tasks = loadTasks(o.tasksDir, o.tasks);
+  if (o.agent === 'agy') for (const t of tasks) t.est_tokens = AGY.TOKEN_PROFILE[t.session_kind || 'short'] || AGY.TOKEN_PROFILE.short;
   const arms = L.parseArmsSpec(o.arms, o.agent, armsConfig);
   const accounts = o.agent === 'agy' && !o.accountsFile
     ? Array.from({ length: o.accountsCount }, (_, i) => ({ name: `agy-${i + 1}`, home: `/placeholder/${i}` }))

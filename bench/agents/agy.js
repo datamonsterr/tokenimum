@@ -176,7 +176,14 @@ function agyArgs({ prompt, model = DEFAULT_MODEL, timeoutMin }) {
 }
 
 // Expected minutes per cell by session kind (agent work + grading). Idle waits are inside the long kinds.
-const DEFAULT_MINUTES = { short: 12, long_5m: 19, long_1h: 75 };
+const DEFAULT_MINUTES = { short: 8, long_5m: 14, long_1h: 72 };
+// Token profile per cell (input includes cache reads). `short` is calibrated on three real pilot cells
+// (1.21M-1.57M total, ~88% cache reads); the long kinds are scaled guesses until measured.
+const TOKEN_PROFILE = {
+  short: { input_tokens: 1_330_000, cached_input_tokens: 1_200_000, output_tokens: 24_000 },
+  long_5m: { input_tokens: 2_000_000, cached_input_tokens: 1_800_000, output_tokens: 36_000 },
+  long_1h: { input_tokens: 3_400_000, cached_input_tokens: 3_100_000, output_tokens: 60_000 },
+};
 
 function estimateWall({ tasks, arms, runs, accounts, parallel, agent = 'agy', armsConfig = null, minutes = DEFAULT_MINUTES }) {
   const L = require('./lib');
@@ -212,5 +219,5 @@ module.exports = {
   AGY_AUTH_FILES, AGY_SECRET_FILES, DEFAULT_MODEL, MIN_WEEKLY_PCT,
   parseAgyOutput, agyUsage, normalizeUsage, usageFromTranscript, agySegments,
   parseHeadroom, accountSnapshot, quotaGuard, quotaDelta, nextBatch,
-  parseAccountToml, agyArgs, transcriptRel, estimateWall, DEFAULT_MINUTES, rewriteHooks,
+  parseAccountToml, agyArgs, transcriptRel, estimateWall, DEFAULT_MINUTES, TOKEN_PROFILE, rewriteHooks,
 };
