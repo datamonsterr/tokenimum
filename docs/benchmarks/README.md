@@ -106,9 +106,47 @@ Sum of total tokens across all 12 cells: `off` **10.99M**, `context_budget` **5.
 ### What this shows, and what it doesn't
 
 - **Forced compaction at 35k kept the pass rate and cut total tokens by ~42% (median) / 0.577 geo-mean.** Hidden-test pass rate was 9/12 in both arms (valid pass rate 9/12 vs 8/12, where the 1-cell difference is the port-9229 cross-cell contamination cell). The token reduction comes mostly from fewer cached-input re-reads.
-- **The saving comes from Codex's own compaction at the lower limit that tokenimum configures, not from tokenimum's state re-injection.** tokenimum detected every compaction (`tokenimum.compactions` == Codex `compacted` records, 17/17 across 12/12 cells), yet its state file was written in only 2/12 cells (`cb_state_written = 1` in 2 cells) and the post-compaction re-injection reached the agent in 0/12 cells (no `[tokenimum context budget] Session compacted` text in any transcript, 0 state-file reads). The state re-injection part of `context_budget` was therefore not exercised on `codex exec`.
+- **The saving comes from Codex's own compaction at the lower limit that tokenimum configures, not from tokenimum's state re-injection (run 01, v0.1.6).** tokenimum detected every compaction (`tokenimum.compactions` == Codex `compacted` records, 17/17 across 12/12 cells), yet with v0.1.6 its state file was written in only 2/12 cells (`cb_state_written = 1` in 2 cells) and the post-compaction re-injection reached the agent in 0/12 cells (no `[tokenimum context budget] Session compacted` text in any transcript, 0 state-file reads). That was [#77](https://github.com/datamonsterr/tokenimum/issues/77); it is fixed in v0.1.7 and v0.1.8, see the re-injection proof cells below. The run-01 numbers stay as measured with v0.1.6.
 - **Keep-alive and model routing remain unmeasured.** Both are N/A on plan logins ([ADR 0054](../adr/0054-cache-keepalive-terms.md)).
+
+
+### Re-injection after compaction (#77, fixed in v0.1.7 and v0.1.8)
+
+Proof cells: arm `context_budget` (`context_budget.threshold_tokens = 35000`), frozen `context` task set (manifest `774b6efe2e40`), Codex CLI 0.172.0, `gpt-6.2-sol`, 1 run per cell, so this shows the mechanism works, not a pass rate. "Re-injected" counts developer messages in the rollout that start with `[tokenimum context budget] Session compacted. Resume from state file:`.
+
+| tokenimum | Task | Compactions | State written | Re-injected | Sections in the injected message | Pass |
+| --- | --- | --- | --- | --- | --- | --- |
+| v0.1.7 | click | 2 | 2 | 2 | Goal | no (click fails in every arm) |
+| v0.1.7 | dayjs | 1 | 1 | 1 | Goal | yes |
+| v0.1.7 | jinja | 1 | 2 | 1 | Goal | yes |
+| v0.1.8 | click | 2 | 2 | 2 | Goal, Decisions, Open tasks, Key paths | no (click fails in every arm) |
+| v0.1.8 | dayjs | 1 | 2 | 1 | Goal, Decisions, Key paths | yes |
+| v0.1.8 | jinja | 1 | 2 | 1 | Goal, Decisions, Open tasks, Key paths | yes |
+
+The v0.1.8 dayjs message has no "Open tasks" line because no call had failed before its compaction. Per-cell values: [`reinjection-cells.csv`](codex-2026-12-02/reinjection-cells.csv).
+
+Example, shortened, from the v0.1.8 click cell (first injected message):
+
+```text
+[tokenimum context budget] Session compacted. Resume from state file: <cell>/.../context-state/codex-<session>.md
+Read the state file for full details.
+Goal: We collected these regressions from downstream users. Reproduce each issue locally, trace it through the library, fix it at the source, ...
+Decisions: I'll trace each report through the library, add focused regression checks, and run the full suite after the fixes.
+Open tasks: Resolve failing call: sed -n '138,154p' CHANGES.md
+Key paths: tests/test_downstream_regressions.py
+```
+
+History:
+
+- v0.1.6 wrote the state in 2/12 cells and re-injected in 0/12.
+- v0.1.7 ([#79](https://github.com/datamonsterr/tokenimum/pull/79)) writes and re-injects on every compaction, but on Codex the content was only the goal.
+- v0.1.8 ([#81](https://github.com/datamonsterr/tokenimum/pull/81)) adds decisions, open tasks (failing commands, including nested `exec_command` exit codes read from the rollout) and key paths.
+
+Harness follow-ups (not fixed here):
+
+- Cells share `/tmp`: an agent wrote `/tmp/click-zsh.*`, and a later cell read a script left there by an earlier cell, so that cell was flagged invalid.
+- Cells share network ports (node inspector 9229).
 
 ### Decision
 
-Features stay **off by default**. On Codex, the 100k default is inert. A lower Codex threshold saves tokens without hurting pass rate on these tasks, but tokenimum's re-injection did not work in `codex exec`. Next: investigate re-injection on Codex ([#77](https://github.com/datamonsterr/tokenimum/issues/77)), and consider a Codex-specific default threshold only after that.
+Features stay **off by default**. On Codex, the 100k default is inert. A lower Codex threshold saves tokens without hurting pass rate on these tasks. The run-01 re-injection did not work in `codex exec` (v0.1.6); that is [#77](https://github.com/datamonsterr/tokenimum/issues/77), now fixed in v0.1.7 and v0.1.8 (see below). The owner decision stands: the 35k Codex limit stays off for real sessions. A Codex-specific default threshold is a separate question and is not changed here.

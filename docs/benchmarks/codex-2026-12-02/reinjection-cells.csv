@@ -1,0 +1,7 @@
+tokenimum,task,account,compactions,state_written,reinjected,sections,peak_context_tokens,pass,invalid
+v0.1.7,context-click-backlog,codex-1,2,2,2,Goal,34477,false,false
+v0.1.7,context-dayjs-backlog,codex-3,1,1,1,Goal,34545,true,false
+v0.1.7,context-jinja-backlog,codex-1,1,2,1,Goal,34026,true,false
+v0.1.8,context-click-backlog,codex-1,2,2,2,Goal+Decisions+Open tasks+Key paths,34640,false,false
+v0.1.8,context-dayjs-backlog,codex-3,1,2,1,Goal+Decisions+Key paths,34897,true,false
+v0.1.8,context-jinja-backlog,codex-3,1,2,1,Goal+Decisions+Open tasks+Key paths,33319,true,false
