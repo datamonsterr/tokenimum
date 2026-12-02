@@ -346,6 +346,7 @@ async function runCell(cell, ctx) {
     // Apply feature toggles & init Codex hooks in isolated config/CODEX_HOME.
     let tkmAvailable = false;
     let tkmVersion = null;
+    let hookShim = false;
     let tkmdHandle = null;
     if (ctx.opts.tkmBinDir) {
       const tkmBin = path.join(ctx.opts.tkmBinDir, 'tkm');
@@ -361,6 +362,15 @@ async function runCell(cell, ctx) {
       const ver = spawnSync(tkmBin, ['--version'], { encoding: 'utf8' });
       tkmVersion = (ver.stdout || '').trim() || null;
       put('tkm-init.txt', initRes.stdout + initRes.stderr);
+      if (isAgy) {
+        const hooksFile = path.join(home, '.gemini', 'config', 'hooks.json');
+        if (fs.existsSync(hooksFile)) {
+          const cfg = JSON.parse(fs.readFileSync(hooksFile, 'utf8'));
+          const next = AGY.rewriteHooks(cfg, { node: process.execPath, shim: path.join(HERE, 'agy-hook-shim.js'), tkmHook: path.join(ctx.opts.tkmBinDir, 'tkm-hook') });
+          fs.writeFileSync(hooksFile, JSON.stringify(next));
+          hookShim = true;
+        }
+      }
       tkmdHandle = await startIsolatedTkmd(ctx.opts.tkmBinDir, cellEnv, xdgData, rtDir);
       tkmAvailable = !!tkmdHandle;
     }
@@ -391,7 +401,8 @@ async function runCell(cell, ctx) {
     const duration_s = Math.round((Date.now() - t0) / 100) / 10;
 
     if (tkmdHandle) {
-      await new Promise((r) => setTimeout(r, 150));
+      // agy: tkmd measures context from the transcript after the final Stop hook; give it time before stopping.
+      await new Promise((r) => setTimeout(r, isAgy && !ctx.opts.dryRun ? 4000 : 150));
       const tkmdErr = await tkmdHandle.stop();
       if (tkmdErr) put('tkmd-stderr.txt', tkmdErr);
     }
@@ -450,6 +461,7 @@ async function runCell(cell, ctx) {
       agent: ctx.opts.agent,
       model: ctx.opts.model,
       tkm_version: tkmVersion,
+      hook_shim: hookShim,
       cost_usd: isAgy ? 'N/A (subscription login)' : undefined,
       conversation_id: parsed.conversation_id,
       frozen: ctx.frozen,

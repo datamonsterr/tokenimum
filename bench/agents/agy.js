@@ -194,11 +194,23 @@ function estimateWall({ tasks, arms, runs, accounts, parallel, agent = 'agy', ar
   return { cells: matrix.length, rounds, wall_min: wall, serial_min: serial, minutes };
 }
 
+// Points tokenimum's hook commands at the shim and an absolute tkm-hook (agy's hook PATH is not the cell PATH).
+function rewriteHooks(cfg, { node, shim, tkmHook }) {
+  const out = JSON.parse(JSON.stringify(cfg));
+  const section = out.tokenimum || {};
+  for (const hooks of Object.values(section)) {
+    for (const h of Array.isArray(hooks) ? hooks : []) {
+      if (typeof h.command === 'string' && /^tkm-hook\s/.test(h.command)) h.command = `${node} ${shim} ${tkmHook} ${h.command.replace(/^tkm-hook\s+/, '')}`;
+    }
+  }
+  return out;
+}
+
 const transcriptRel = (id) => `.gemini/antigravity-cli/brain/${id}/.system_generated/logs/transcript_full.jsonl`;
 
 module.exports = {
   AGY_AUTH_FILES, AGY_SECRET_FILES, DEFAULT_MODEL, MIN_WEEKLY_PCT,
   parseAgyOutput, agyUsage, normalizeUsage, usageFromTranscript, agySegments,
   parseHeadroom, accountSnapshot, quotaGuard, quotaDelta, nextBatch,
-  parseAccountToml, agyArgs, transcriptRel, estimateWall, DEFAULT_MINUTES,
+  parseAccountToml, agyArgs, transcriptRel, estimateWall, DEFAULT_MINUTES, rewriteHooks,
 };
