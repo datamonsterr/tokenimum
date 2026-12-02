@@ -463,26 +463,12 @@ impl Daemon {
             return;
         }
 
-        let state_file = self.build_state_file(&input, tokens, threshold, now).await;
-        let (md_path, json_path) =
-            state_file_paths(&self.paths.data_dir, input.host, &input.session_id);
-        let write_ok = tokio::task::spawn_blocking({
-            let md = md_path.clone();
-            let json = json_path.clone();
-            let sf = state_file.clone();
-            move || write_state_files(&md, &json, &sf)
-        })
-        .await
-        .is_ok_and(|res| res.is_ok());
-
-        if !write_ok {
-            self.log_error(&format!(
-                "context_budget: failed to write state file for {} {}",
-                input.host.as_str(),
-                input.session_id
-            ));
+        let Some((md_path, json_path, _state_file)) = self
+            .write_session_state(&input, tokens, threshold, now)
+            .await
+        else {
             return;
-        }
+        };
 
         let mode = settings.configured_mode(input.host);
         let can_inject =
@@ -524,16 +510,12 @@ impl Daemon {
                 evidence_ids: Vec::new(),
                 decision_id: None,
             });
-            outbox.events.push_back(EventInsert {
-                key: input.key.clone(),
-                kind: "context_budget.state_written".into(),
-                inputs: serde_json::json!({"md_path": md_path, "json_path": json_path}),
-                template: "context_budget_state_written".into(),
-                params: serde_json::json!({"md_path": md_path, "json_path": json_path}),
-                created_at: ts,
-                evidence_ids: Vec::new(),
-                decision_id: None,
-            });
+            outbox.events.push_back(state_written_event(
+                input.key.clone(),
+                &md_path,
+                &json_path,
+                ts,
+            ));
             if !can_inject {
                 outbox.events.push_back(EventInsert {
                     key: input.key.clone(),
@@ -676,17 +658,92 @@ impl Daemon {
         }
     }
 
-    pub(crate) fn handle_post_compaction(&self, tag: &Tag, event: &HookEvent) {
+    async fn write_session_state(
+        &self,
+        input: &SnapshotInput,
+        tokens: u64,
+        threshold: u64,
+        now_ms: u64,
+    ) -> Option<(PathBuf, PathBuf, ContextStateFile)> {
+        let state_file = self.build_state_file(input, tokens, threshold, now_ms).await;
+        let (md_path, json_path) =
+            state_file_paths(&self.paths.data_dir, input.host, &input.session_id);
+        let write_ok = tokio::task::spawn_blocking({
+            let md = md_path.clone();
+            let json = json_path.clone();
+            let sf = state_file.clone();
+            move || write_state_files(&md, &json, &sf)
+        })
+        .await
+        .is_ok_and(|res| res.is_ok());
+        if !write_ok {
+            self.log_error(&format!(
+                "context_budget: failed to write state file for {} {}",
+                input.host.as_str(),
+                input.session_id
+            ));
+            return None;
+        }
+        Some((md_path, json_path, state_file))
+    }
+
+    pub(crate) async fn handle_post_compaction(self: &Arc<Self>, tag: &Tag, event: &HookEvent) {
         if !event.is_compact {
             return;
         }
         let now = self.clock.now_ms();
         let (md_path, json_path) =
             state_file_paths(&self.paths.data_dir, event.host, &event.session_id);
-        let parsed_state = std::fs::read_to_string(&json_path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<ContextStateFile>(&text).ok());
 
+        let (enabled, existing_path, threshold, tokens) = {
+            let guard = lock(&self.state);
+            let Some(session) = guard.sessions.get(tag) else {
+                return;
+            };
+            (
+                session.settings.context_budget.enabled,
+                session.context_budget.last_state_path.clone(),
+                session.settings.context_budget.threshold_tokens,
+                session.context_budget.current_context_tokens,
+            )
+        };
+        if !enabled {
+            return;
+        }
+
+        let has_existing = existing_path.as_ref().is_some_and(|p| p.exists()) || md_path.exists();
+        let (state_path, parsed_state, newly_written) = if has_existing {
+            let jp = json_path.clone();
+            let parsed = tokio::task::spawn_blocking(move || {
+                std::fs::read_to_string(&jp)
+                    .ok()
+                    .and_then(|text| serde_json::from_str::<ContextStateFile>(&text).ok())
+            })
+            .await
+            .ok()
+            .flatten();
+            (
+                Some(existing_path.unwrap_or_else(|| md_path.clone())),
+                parsed,
+                None,
+            )
+        } else if let Some(input) = self.collect_snapshot_input(tag) {
+            if let Some((written_md, written_json, sf)) =
+                self.write_session_state(&input, tokens, threshold, now).await
+            {
+                (
+                    Some(written_md.clone()),
+                    Some(sf),
+                    Some((written_md, written_json)),
+                )
+            } else {
+                (None, None, None)
+            }
+        } else {
+            (None, None, None)
+        };
+
+        let ts = Timestamp(i64::try_from(now).unwrap_or(i64::MAX));
         let mut guard = lock(&self.state);
         let mut outbox = lock(&self.outbox);
         let Some(session) = guard.sessions.get_mut(tag) else {
@@ -696,12 +753,16 @@ impl Daemon {
             return;
         }
         session.context_budget.on_compacted();
-        if md_path.exists() || session.context_budget.last_state_path.is_some() {
-            let path = session
-                .context_budget
-                .last_state_path
-                .clone()
-                .unwrap_or(md_path.clone());
+        if let Some((written_md, written_json)) = &newly_written {
+            session.context_budget.last_state_path = Some(written_md.clone());
+            outbox.events.push_back(state_written_event(
+                session.key.clone(),
+                written_md,
+                written_json,
+                ts,
+            ));
+        }
+        if let Some(path) = state_path {
             let msg = post_compaction_message(&path, parsed_state.as_ref());
             session.pending_inject = match session.pending_inject.take() {
                 Some(existing) => Some(format!("{existing}\n{msg}")),
@@ -714,9 +775,27 @@ impl Daemon {
             inputs: serde_json::json!({"compaction_count": session.context_budget.compaction_count}),
             template: "context_budget_compacted".into(),
             params: serde_json::json!({"state_path": md_path}),
-            created_at: Timestamp(i64::try_from(now).unwrap_or(i64::MAX)),
+            created_at: ts,
             evidence_ids: Vec::new(),
             decision_id: None,
         });
+    }
+}
+
+fn state_written_event(
+    key: SessionKey,
+    md_path: &Path,
+    json_path: &Path,
+    created_at: Timestamp,
+) -> EventInsert {
+    EventInsert {
+        key,
+        kind: "context_budget.state_written".into(),
+        inputs: serde_json::json!({"md_path": md_path, "json_path": json_path}),
+        template: "context_budget_state_written".into(),
+        params: serde_json::json!({"md_path": md_path, "json_path": json_path}),
+        created_at,
+        evidence_ids: Vec::new(),
+        decision_id: None,
     }
 }

@@ -5,6 +5,11 @@ All notable changes to `tokenimum` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Codex post-compaction state file creation and re-injection (#77, closes #77):** When a compaction `SessionStart` (`source = "compact"`) arrives with `context_budget` enabled and no state file exists yet for the session (for example during a single-turn `codex exec` run before `Stop` triggers `MeasureContext`), `tkmd` now builds and writes the state file (`md` + `json`) from the session tracker, records `context_budget.state_written`, and queues the resume summary for injection via `SessionStart` `hookSpecificOutput.additionalContext`.
+
 ## [0.1.6] - 2026-12-02
 
 ### Fixed

@@ -1077,3 +1077,117 @@ async fn codex_single_turn_multiple_calls_measures_last_call_context_not_sum() {
     let events = env.store().list_recent_events(100).unwrap();
     assert!(!events.iter().any(|e| e.kind == "context_budget.crossed"));
 }
+
+#[tokio::test]
+async fn codex_compaction_without_prior_crossing_writes_state_and_reinjects() {
+    let env = Env::new();
+    std::fs::create_dir_all(env.paths.global_config.parent().unwrap()).unwrap();
+    std::fs::write(
+        &env.paths.global_config,
+        "[features]\ncontext_budget = true\n\n[context_budget]\nthreshold_tokens = 35000\n",
+    )
+    .unwrap();
+
+    let rollout = env.dir.path().join("rollout.jsonl");
+    let daemon = daemon_with_file_settings(&env);
+
+    daemon
+        .handle(codex_req(
+            &env,
+            EventKind::SessionStart,
+            "SessionStart",
+            &rollout,
+            json!({"source": "startup"}),
+        ))
+        .await;
+    daemon
+        .handle(codex_req(
+            &env,
+            EventKind::Prompt,
+            "UserPromptSubmit",
+            &rollout,
+            json!({"prompt": "implement backlog fix", "turn_id": "t1"}),
+        ))
+        .await;
+    daemon
+        .handle(codex_req(
+            &env,
+            EventKind::ToolDone,
+            "PostToolUse",
+            &rollout,
+            json!({
+                "turn_id": "t1",
+                "tool_name": "apply_patch",
+                "tool_use_id": "call_1",
+                "tool_input": {
+                    "command": "*** Begin Patch\n*** Update File: src/lib.rs\n@@\n-a\n+b\n*** End Patch\n"
+                },
+                "tool_response": "Success. Updated the following files:\nM src/lib.rs\n"
+            }),
+        ))
+        .await;
+
+    // No TurnEnd / crossing has occurred yet, so no state file exists before compaction.
+    assert!(state_files_in(&env.paths.data_dir).is_empty());
+
+    let compact_reply = daemon
+        .handle(codex_req(
+            &env,
+            EventKind::SessionStart,
+            "SessionStart",
+            &rollout,
+            json!({"source": "compact"}),
+        ))
+        .await;
+    daemon.flush_now().await;
+
+    let parsed: Value = serde_json::from_str(&compact_reply.stdout).expect("codex json reply");
+    assert_eq!(
+        parsed["hookSpecificOutput"]["hookEventName"],
+        "SessionStart"
+    );
+    let resumed = parsed["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("additionalContext present on SessionStart(compact)");
+    assert!(
+        resumed.contains("[tokenimum context budget] Session compacted. Resume from state file:"),
+        "{resumed}"
+    );
+    assert!(resumed.contains("context-state"), "{resumed}");
+    assert!(resumed.contains("implement backlog fix"), "{resumed}");
+    assert!(resumed.contains("src/lib.rs"), "{resumed}");
+
+    let files = state_files_in(&env.paths.data_dir);
+    let md_path = files
+        .iter()
+        .find(|p| p.extension().is_some_and(|ext| ext == "md"))
+        .expect("markdown state file written");
+    let json_path = files
+        .iter()
+        .find(|p| p.extension().is_some_and(|ext| ext == "json"))
+        .expect("json state file written");
+
+    let md_text = std::fs::read_to_string(md_path).unwrap();
+    assert!(md_text.contains("implement backlog fix"), "{md_text}");
+    assert!(md_text.contains("src/lib.rs"), "{md_text}");
+
+    let state_json: Value =
+        serde_json::from_str(&std::fs::read_to_string(json_path).unwrap()).unwrap();
+    assert_eq!(state_json["goal"], "implement backlog fix");
+    assert!(
+        state_json["key_paths"]
+            .as_array()
+            .is_some_and(|paths| paths.iter().any(|p| p == "src/lib.rs")),
+        "{state_json}"
+    );
+
+    let events = env.store().list_recent_events(100).unwrap();
+    assert!(
+        events.iter().any(|e| e.kind == "context_budget.state_written"),
+        "missing context_budget.state_written event"
+    );
+    assert!(
+        events.iter().any(|e| e.kind == "context_budget.compacted"),
+        "missing context_budget.compacted event"
+    );
+}
