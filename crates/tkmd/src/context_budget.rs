@@ -1537,7 +1537,11 @@ mod tests {
                 tracker.clear_failing_call(&cmd);
             }
         }
-        assert!(tracker.failing_calls.is_empty(), "{:?}", tracker.failing_calls);
+        assert!(
+            tracker.failing_calls.is_empty(),
+            "{:?}",
+            tracker.failing_calls
+        );
     }
 
     #[test]
@@ -1585,7 +1589,10 @@ mod tests {
             "Script completed\nWall time 0.2 seconds\nOutput:\n{\"chunk_id\":\"b1\",\"exit_code\":1,\"output\":\"rg: no match\"}"
         );
         let outcomes = extract_codex_exec_outcomes("exec", &input, &response);
-        assert_eq!(outcomes, vec![("sed -n '1,5p' a.py\nrg -n foo".to_owned(), 1)]);
+        assert_eq!(
+            outcomes,
+            vec![("sed -n '1,5p' a.py\nrg -n foo".to_owned(), 1)]
+        );
 
         let mut tracker = ContextBudgetTracker::default();
         for (cmd, code) in outcomes {

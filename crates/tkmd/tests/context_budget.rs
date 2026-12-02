@@ -1678,7 +1678,9 @@ async fn codex_exec_nested_failing_call_surfaces_in_open_tasks_after_compaction(
         .expect("additionalContext present on SessionStart(compact)");
 
     assert!(
-        resumed.contains("Open tasks: Resolve failing call: pytest -q tests/test_downstream_regressions.py"),
+        resumed.contains(
+            "Open tasks: Resolve failing call: pytest -q tests/test_downstream_regressions.py"
+        ),
         "{resumed}"
     );
 }
