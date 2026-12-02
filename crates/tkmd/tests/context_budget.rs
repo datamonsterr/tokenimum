@@ -1183,7 +1183,9 @@ async fn codex_compaction_without_prior_crossing_writes_state_and_reinjects() {
 
     let events = env.store().list_recent_events(100).unwrap();
     assert!(
-        events.iter().any(|e| e.kind == "context_budget.state_written"),
+        events
+            .iter()
+            .any(|e| e.kind == "context_budget.state_written"),
         "missing context_budget.state_written event"
     );
     assert!(

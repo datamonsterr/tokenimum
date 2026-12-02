@@ -665,7 +665,9 @@ impl Daemon {
         threshold: u64,
         now_ms: u64,
     ) -> Option<(PathBuf, PathBuf, ContextStateFile)> {
-        let state_file = self.build_state_file(input, tokens, threshold, now_ms).await;
+        let state_file = self
+            .build_state_file(input, tokens, threshold, now_ms)
+            .await;
         let (md_path, json_path) =
             state_file_paths(&self.paths.data_dir, input.host, &input.session_id);
         let write_ok = tokio::task::spawn_blocking({
@@ -728,8 +730,9 @@ impl Daemon {
                 None,
             )
         } else if let Some(input) = self.collect_snapshot_input(tag) {
-            if let Some((written_md, written_json, sf)) =
-                self.write_session_state(&input, tokens, threshold, now).await
+            if let Some((written_md, written_json, sf)) = self
+                .write_session_state(&input, tokens, threshold, now)
+                .await
             {
                 (
                     Some(written_md.clone()),
