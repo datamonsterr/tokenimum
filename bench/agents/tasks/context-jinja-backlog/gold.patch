@@ -1,0 +1,227 @@
+diff --git a/src/jinja2/bccache.py b/src/jinja2/bccache.py
+index db564204..ada8b099 100644
+--- a/src/jinja2/bccache.py
++++ b/src/jinja2/bccache.py
+@@ -264,9 +264,17 @@ class FileSystemBytecodeCache(BytecodeCache):
+     def load_bytecode(self, bucket: Bucket) -> None:
+         filename = self._get_cache_filename(bucket)
+
+-        if os.path.exists(filename):
+-            with open(filename, "rb") as f:
+-                bucket.load_bytecode(f)
++        # Don't test for existence before opening the file, since the
++        # file could disappear after the test before the open.
++        try:
++            f = open(filename, "rb")
++        except (FileNotFoundError, IsADirectoryError, PermissionError):
++            # PermissionError can occur on Windows when an operation is
++            # in progress, such as calling clear().
++            return
++
++        with f:
++            bucket.load_bytecode(f)
+
+     def dump_bytecode(self, bucket: Bucket) -> None:
+         # Write to a temporary file, then rename to the real name after
+diff --git a/src/jinja2/compiler.py b/src/jinja2/compiler.py
+index 85f00be6..a4ff6a1b 100644
+--- a/src/jinja2/compiler.py
++++ b/src/jinja2/compiler.py
+@@ -1141,9 +1141,14 @@ class CodeGenerator(NodeVisitor):
+             )
+             self.writeline(f"if {frame.symbols.ref(alias)} is missing:")
+             self.indent()
++            # The position will contain the template name, and will be formatted
++            # into a string that will be compiled into an f-string. Curly braces
++            # in the name must be replaced with escapes so that they will not be
++            # executed as part of the f-string.
++            position = self.position(node).replace("{", "{{").replace("}", "}}")
+             message = (
+                 "the template {included_template.__name__!r}"
+-                f" (imported on {self.position(node)})"
++                f" (imported on {position})"
+                 f" does not export the requested name {name!r}"
+             )
+             self.writeline(
+diff --git a/src/jinja2/environment.py b/src/jinja2/environment.py
+index 7963edc4..0fc6e5be 100644
+--- a/src/jinja2/environment.py
++++ b/src/jinja2/environment.py
+@@ -406,7 +406,7 @@ class Environment:
+         cache_size: int = missing,
+         auto_reload: bool = missing,
+         bytecode_cache: t.Optional["BytecodeCache"] = missing,
+-        enable_async: bool = False,
++        enable_async: bool = missing,
+     ) -> "te.Self":
+         """Create a new overlay environment that shares all the data with the
+         current environment except for cache and the overridden attributes.
+diff --git a/src/jinja2/ext.py b/src/jinja2/ext.py
+index 0055e5b4..c7af8d45 100644
+--- a/src/jinja2/ext.py
++++ b/src/jinja2/ext.py
+@@ -848,7 +848,7 @@ def babel_extract(
+     if getbool(options, "newstyle_gettext"):
+         environment.newstyle_gettext = True  # type: ignore
+
+-    source = fileobj.read().decode(options.get("charset", "utf-8"))
++    source = fileobj.read().decode(options.get("encoding", "utf-8"))
+     try:
+         node = environment.parse(source)
+         tokens = list(environment.lex(environment.preprocess(source)))
+diff --git a/src/jinja2/filters.py b/src/jinja2/filters.py
+index a9c04d42..2bcba4fb 100644
+--- a/src/jinja2/filters.py
++++ b/src/jinja2/filters.py
+@@ -1775,7 +1775,7 @@ def prepare_select_or_reject(
+         args = args[1 + off :]
+
+         def func(item: t.Any) -> t.Any:
+-            return context.environment.call_test(name, item, args, kwargs)
++            return context.environment.call_test(name, item, args, kwargs, context)
+
+     except LookupError:
+         func = bool  # type: ignore
+diff --git a/src/jinja2/idtracking.py b/src/jinja2/idtracking.py
+index cb4bccb0..e6dd8cd1 100644
+--- a/src/jinja2/idtracking.py
++++ b/src/jinja2/idtracking.py
+@@ -121,23 +121,20 @@ class Symbols:
+             self._define_ref(name, load=(VAR_LOAD_RESOLVE, name))
+
+     def branch_update(self, branch_symbols: t.Sequence["Symbols"]) -> None:
+-        stores: t.Dict[str, int] = {}
++        stores: t.Set[str] = set()
++
+         for branch in branch_symbols:
+-            for target in branch.stores:
+-                if target in self.stores:
+-                    continue
+-                stores[target] = stores.get(target, 0) + 1
++            stores.update(branch.stores)
++
++        stores.difference_update(self.stores)
+
+         for sym in branch_symbols:
+             self.refs.update(sym.refs)
+             self.loads.update(sym.loads)
+             self.stores.update(sym.stores)
+
+-        for name, branch_count in stores.items():
+-            if branch_count == len(branch_symbols):
+-                continue
+-
+-            target = self.find_ref(name)  # type: ignore
++        for name in stores:
++            target = self.find_ref(name)
+             assert target is not None, "should not happen"
+
+             if self.parent is not None:
+diff --git a/src/jinja2/lexer.py b/src/jinja2/lexer.py
+index 809f499e..9b1c9697 100644
+--- a/src/jinja2/lexer.py
++++ b/src/jinja2/lexer.py
+@@ -635,7 +635,7 @@ class Lexer:
+             elif token in (TOKEN_RAW_BEGIN, TOKEN_RAW_END):
+                 continue
+             elif token == TOKEN_DATA:
+-                value = self._normalize_newlines(value_str) if "\n" in value_str[:-1] else value_str
++                value = self._normalize_newlines(value_str)
+             elif token == "keyword":
+                 token = value_str
+             elif token == TOKEN_NAME:
+diff --git a/src/jinja2/loaders.py b/src/jinja2/loaders.py
+index 53b6d5b9..3913ee51 100644
+--- a/src/jinja2/loaders.py
++++ b/src/jinja2/loaders.py
+@@ -450,7 +450,7 @@ class DictLoader(BaseLoader):
+     ) -> t.Tuple[str, None, t.Callable[[], bool]]:
+         if template in self.mapping:
+             source = self.mapping[template]
+-            return source, None, lambda: source == self.mapping.get(template, source)
++            return source, None, lambda: source == self.mapping.get(template)
+         raise TemplateNotFound(template)
+
+     def list_templates(self) -> t.List[str]:
+diff --git a/src/jinja2/parser.py b/src/jinja2/parser.py
+index 3d9d70a5..f4117754 100644
+--- a/src/jinja2/parser.py
++++ b/src/jinja2/parser.py
+@@ -313,12 +313,14 @@ class Parser:
+         # enforce that required blocks only contain whitespace or comments
+         # by asserting that the body, if not empty, is just TemplateData nodes
+         # with whitespace data
+-        if node.required and not all(
+-            isinstance(child, nodes.TemplateData) and child.data.isspace()
+-            for body in node.body
+-            for child in body.nodes  # type: ignore
+-        ):
+-            self.fail("Required blocks can only contain comments or whitespace")
++        if node.required:
++            for body_node in node.body:
++                if not isinstance(body_node, nodes.Output) or any(
++                    not isinstance(output_node, nodes.TemplateData)
++                    or not output_node.data.isspace()
++                    for output_node in body_node.nodes
++                ):
++                    self.fail("Required blocks can only contain comments or whitespace")
+
+         self.stream.skip_if("name:" + node.name)
+         return node
+diff --git a/src/jinja2/runtime.py b/src/jinja2/runtime.py
+index f27a411d..09119e2a 100644
+--- a/src/jinja2/runtime.py
++++ b/src/jinja2/runtime.py
+@@ -367,7 +367,7 @@ class BlockReference:
+
+     @internalcode
+     async def _async_call(self) -> str:
+-        rv = concat(
++        rv = self._context.environment.concat(  # type: ignore
+             [x async for x in self._stack[self._depth](self._context)]  # type: ignore
+         )
+
+@@ -381,7 +381,9 @@ class BlockReference:
+         if self._context.environment.is_async:
+             return self._async_call()  # type: ignore
+
+-        rv = concat(self._stack[self._depth](self._context))
++        rv = self._context.environment.concat(  # type: ignore
++            self._stack[self._depth](self._context)
++        )
+
+         if self._context.eval_ctx.autoescape:
+             return Markup(rv)
+diff --git a/src/jinja2/utils.py b/src/jinja2/utils.py
+index 24012b6c..7c922629 100644
+--- a/src/jinja2/utils.py
++++ b/src/jinja2/utils.py
+@@ -18,8 +18,17 @@ if t.TYPE_CHECKING:
+
+ F = t.TypeVar("F", bound=t.Callable[..., t.Any])
+
+-# special singleton representing missing values for the runtime
+-missing: t.Any = type("MissingType", (), {"__repr__": lambda x: "missing"})()
++
++class _MissingType:
++    def __repr__(self) -> str:
++        return "missing"
++
++    def __reduce__(self) -> str:
++        return "missing"
++
++
++missing: t.Any = _MissingType()
++"""Special singleton representing missing values for the runtime."""
+
+ internal_code: t.MutableSet[CodeType] = set()
+
+@@ -324,5 +333,7 @@ def urlize(
+         elif (
+             "@" in middle
+             and not middle.startswith("www.")
++            # ignore values like `@a@b`
++            and not middle.startswith("@")
+             and ":" not in middle
+             and _email_re.match(middle)
+         ):
