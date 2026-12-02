@@ -27,6 +27,14 @@ test('median, spread, sum', () => {
   assert.equal(L.sum([1, 2, 3]), 6);
 });
 
+test('selectTasks resolves a named task set in its declared order', () => {
+  const all = ['a', 'b', 'c'];
+  const sets = { main: ['a'], context: ['c', 'missing', 'b'] };
+  assert.deepEqual(L.selectTasks('context', all, sets), ['c', 'b']);
+  assert.deepEqual(L.selectTasks('main', all, sets), ['a']);
+  assert.deepEqual(L.selectTasks('a,c', all, sets), ['a', 'c']);
+});
+
 // ── arms and feature toggles ─────────────────────────────────────────────────
 test('Codex arms are off, context_budget, all; cache_keepalive and model_routing are N/A; Claude arms are configurable', () => {
   assert.deepEqual(L.armsForAgent('codex'), ['off', 'context_budget', 'all']);

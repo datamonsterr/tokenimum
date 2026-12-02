@@ -506,6 +506,7 @@ function selectTasks(spec, all, sets) {
   if (spec === 'all') return all;
   if (spec === 'holdout') return (s.holdout || []).filter((i) => all.includes(i));
   if (spec === 'main') return s.main ? s.main.filter((i) => all.includes(i)) : all.filter((i) => !(s.holdout || []).includes(i));
+  if (Array.isArray(s[spec])) return s[spec].filter((i) => all.includes(i));
   const ids = spec.split(',').map((x) => x.trim()).filter(Boolean);
   const bad = ids.filter((i) => !all.includes(i));
   if (bad.length) throw new Error(`unknown task(s): ${bad.join(', ')}`);

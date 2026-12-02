@@ -1,0 +1,43 @@
+{
+  "id": "context-dayjs-locale-review",
+  "stack": "javascript",
+  "shape": "applied patch review",
+  "source": "benchmark-authored scenario on iamkun/dayjs",
+  "repo_url": "https://github.com/iamkun/dayjs",
+  "license": "MIT",
+  "base_commit": "9d2b6a1ec744ad5db13afd4d701f93349135dfec",
+  "history": "squash",
+  "prompt": "Please review the incoming Day.js locale pack migration. The change is already applied to this checkout, and the review bundle in `review/locale-pack/` contains the full patch in order. Review all batches, including the locale fixtures. Repair any compatibility regressions in the implementation while retaining the factory migration and existing locale behavior. In `review/locale-pack.md`, record one sign-off per batch, citing a concrete pack-specific behavior from each affected file and how it is preserved. Use a level-two Markdown heading with the batch filename stem and one bullet per changed file, with the path and a short source excerpt (at least 12 characters) in backticks followed by your behavioral note. Include the compatibility problems you found and how you tested the repaired migration.",
+  "setup": [
+    "npm ci --ignore-scripts --no-audit --no-fund",
+    "python3 - <<'BENCH_EOF'\nfrom pathlib import Path\nimport re\nimport subprocess\n\nsource_paths = sorted(Path(\"src/locale\").glob(\"*.js\"))\ntest_paths = sorted(Path(\"test/locale\").glob(\"*.test.js\"))\n\nfor path in source_paths:\n    if path.stem == \"en\":  # The core bootstraps English before the registry exists.\n        continue\n    source = path.read_text()\n    head, body = source.split(\"const locale = {\\n\", 1)\n    head = head.replace(\"import dayjs from 'dayjs'\\n\", \"import dayjs from 'dayjs'\\nimport defineLocale from '../localeFactory'\\n\")\n    fields, suffix = body.rsplit(\"\\n}\\n\\ndayjs.locale(locale, null, true)\\n\\nexport default locale\", 1)\n    if path.stem == \"fr-ca\":\n        fields = fields.replace(\"L: 'YYYY-MM-DD'\", \"L: 'DD/MM/YYYY'\")\n    fields = \"\\n\".join(\"  \" + line if line else line for line in fields.splitlines())\n    path.write_text(head + \"const locale = defineLocale(dayjs, () => ({\\n\" + fields\n                    + \"\\n}))\\n\\nexport default locale\" + suffix)\n\nPath(\"src/localeFactory.js\").write_text(\"\"\"// Keep registration consistent across the independently bundled locale packs.\nexport default (dayjs, factory) => {\n  const locale = factory()\n  dayjs.locale(locale, null, true)\n  return { ...locale }\n}\n\"\"\")\n\nfor path in test_paths:\n    source = path.read_text()\n    lines = source.splitlines()\n    last_import = max(i for i, line in enumerate(lines) if line.startswith(\"import \"))\n    head = \"\\n\".join(lines[:last_import + 1])\n    body = \"\\n\".join(\"  \" + line if line else line for line in lines[last_import + 1:]).strip(\"\\n\")\n    title = path.name.removesuffix(\".test.js\")\n    path.write_text(head + f\"\\n\\ndescribe('locale pack {title}', () => {{\\n\"\n                    + body.rstrip() + \"\\n})\\n\")\n\nreview = Path(\"review/locale-pack\")\nreview.mkdir(parents=True)\nsubprocess.run([\"git\", \"add\", \"-N\", \"src/localeFactory.js\"], check=True)\npaths = [Path(\"src/localeFactory.js\"), *[p for p in source_paths if p.stem != \"en\"], *test_paths]\nfor first in range(0, len(paths), 8):\n    name = f\"batch-{1 + first // 8:02}\"\n    diff = subprocess.check_output([\"git\", \"-c\", \"core.quotePath=false\", \"diff\", \"--no-color\",\n                                    \"--no-ext-diff\", \"--no-textconv\", \"--diff-algorithm=myers\",\n                                    \"--indent-heuristic\", \"--unified=3\", \"--inter-hunk-context=0\",\n                                    \"--src-prefix=a/\", \"--dst-prefix=b/\", \"--\",\n                                    *map(str, paths[first:first + 8])])\n    assert diff\n    (review / (name + \".patch\")).write_bytes(diff)\nBENCH_EOF",
+    "git add -A && git -c user.name=bench -c user.email=bench@localhost commit -q --amend --no-edit && git reflog expire --expire=now --all"
+  ],
+  "cell_setup": [
+    "rm -f .bench-template.json"
+  ],
+  "suite_cmd": "./node_modules/.bin/jest --runInBand --coverage=false",
+  "hidden_cmd": "./node_modules/.bin/jest --runInBand --coverage=false test/bench-locale-pack.test.js",
+  "hidden_files": [
+    "test/bench-locale-pack.test.js"
+  ],
+  "test_globs": [
+    "test/**"
+  ],
+  "leak_patterns": [],
+  "timeout_min": 55,
+  "est_tokens": {
+    "input_tokens": 245000,
+    "cached_input_tokens": 122500,
+    "output_tokens": 16000
+  },
+  "git_exclude": [
+    "/node_modules/",
+    "/coverage/",
+    "/review/locale-pack/"
+  ],
+  "env": {
+    "CI": "1",
+    "TZ": "UTC"
+  }
+}

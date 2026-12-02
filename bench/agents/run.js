@@ -577,6 +577,8 @@ async function main() {
       { name: 'dry-acct-a', codex_home: '/tmp/dry-a' },
       { name: 'dry-acct-b', codex_home: '/tmp/dry-b' },
     ];
+  } else if (opts.estimate && opts.agent === 'codex' && !opts.accountsArg && !fs.existsSync(opts.accountsFile)) {
+    accounts = [{ name: 'account-a' }, { name: 'account-b' }];
   } else if (isAgy && !opts.accountsArg) {
     die('--accounts agy-1,agy-2,... is required for --agent agy');
   } else if (opts.dryRun) {
