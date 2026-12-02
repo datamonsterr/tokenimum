@@ -24,13 +24,20 @@ const num = (x) => (x == null ? '-' : String(Math.round(x)));
 const pct = (x) => (x == null ? '-' : (x * 100).toFixed(0) + '%');
 const qpct = (x) => (x == null ? '-' : x.toFixed(2) + '%');
 
-const HEAD = ['runs', 'pass', 'pass rate', 'invalid', 'flaky', 'cost median', 'min-max', 'total', 'cost/task', 'in tok (med)', 'cached tok (med)', 'out tok (med)', 'quota (med)', 'keepalive pings', 'ctx budget ev', 'routing ev'];
-const row = (s) => [
-  s.runs, s.passes, pct(s.pass_rate), s.invalid, s.flaky,
-  usd(s.cost_median), `${usd(s.cost_min)}-${usd(s.cost_max)}`, usd(s.cost_total), usd(s.cost_per_task),
-  num(s.input_tokens_median), num(s.cached_input_tokens_median), num(s.output_tokens_median),
-  qpct(s.quota_used_pct_median), s.keepalive_pings_total, s.context_budget_events_total, s.model_routing_events_total,
-];
+const HEAD = ['runs', 'pass', 'pass rate', 'invalid', 'flaky', 'cost median', 'min-max', 'total', 'cost/task', 'in tok (med)', 'cached tok (med)', 'out tok (med)', 'total tok (med)', 'wall s (med)', 'quota (med)', 'keepalive pings', 'ctx budget ev', 'routing ev'];
+const COSTNA = 'N/A';
+// cost columns (cost median, min-max, total, cost/task) are N/A on subscription logins (agy).
+const COST_COLS = [5, 6, 7, 8];
+const rowFor = (na) => (s) => {
+  const r = [
+    s.runs, s.passes, pct(s.pass_rate), s.invalid, s.flaky,
+    usd(s.cost_median), `${usd(s.cost_min)}-${usd(s.cost_max)}`, usd(s.cost_total), usd(s.cost_per_task),
+    num(s.input_tokens_median), num(s.cached_input_tokens_median), num(s.output_tokens_median), num(s.total_tokens_median), num(s.duration_median),
+    qpct(s.quota_used_pct_median), s.keepalive_pings_total, s.context_budget_events_total, s.model_routing_events_total,
+  ];
+  if (na) for (const i of COST_COLS) r[i] = 'N/A';
+  return r;
+};
 
 const tbl = (first, head, rows, fn) => [
   `| ${[first, ...head].join(' | ')} |`,
@@ -40,6 +47,7 @@ const tbl = (first, head, rows, fn) => [
 
 function render(agg, opts = {}) {
   const agent = opts.agent || 'codex';
+  const row = rowFor(agent === 'agy');
   const naArms = opts.naArms || naArmsForAgent(agent, opts.armsConfig || null);
   const arms = Object.entries(agg.arms).sort();
   const naRows = Object.entries(naArms)

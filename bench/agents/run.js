@@ -16,6 +16,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn, spawnSync, execFileSync } = require('child_process');
 const L = require('./lib');
+const AGY = require('./agy');
 const P = require('./policy');
 const { checkFrozen } = require('./check-frozen');
 const { render } = require('./aggregate');
@@ -27,10 +28,14 @@ const ROOT = path.join(HERE, '..', '..');
 const CACHE = process.env.TKM_BENCH_CACHE ? path.resolve(process.env.TKM_BENCH_CACHE) : path.join(os.homedir(), '.cache', 'tkm-bench');
 const REAL_HOME = os.homedir();
 const MAX_PARALLEL = 3;
+const MAX_PARALLEL_AGY = 4;
+const SO_ACCOUNTS_DIR = process.env.SO_ACCOUNTS_DIR || path.join(REAL_HOME, '.config', 'so', 'accounts');
+const DEFAULT_AGY_BIN = '/home/agent/.local/bin/agy-warp';
 
 function findTkmBinDir() {
   const candidates = [
     process.env.TKM_BIN_DIR,
+    path.join(CACHE, 'bin', 'v0.1.3'),
     '/media/storage/cache/cargo-target/tkm-43/debug',
     path.join(ROOT, 'target', 'debug'),
     path.join(ROOT, 'target', 'release'),
@@ -51,12 +56,15 @@ function parseArgs(argv) {
     tasks: null,
     runs: 3,
     parallel: 2,
-    model: 'gpt-6.2',
+    model: null,
     accountsFile: path.join(HERE, 'accounts.json'),
     out: null,
     tasksDir: path.join(HERE, 'tasks'),
     templatesDir: path.join(CACHE, 'templates'),
-    codexBin: 'codex',
+    codexBin: null,
+    soBin: 'so',
+    minWeeklyPct: AGY.MIN_WEEKLY_PCT,
+    accountsArg: null,
     tkmBinDir: findTkmBinDir(),
     allowUnfrozen: false,
     allowSingleAccount: false,
@@ -76,10 +84,12 @@ function parseArgs(argv) {
       case '--out': o.out = path.resolve(need(i++)); break;
       case '--parallel': o.parallel = Number(need(i++)); break;
       case '--model': o.model = need(i++); break;
-      case '--accounts': o.accountsFile = path.resolve(need(i++)); break;
+      case '--accounts': o.accountsArg = need(i++); o.accountsFile = path.resolve(o.accountsArg); break;
+      case '--so-bin': o.soBin = need(i++); break;
+      case '--min-weekly-pct': o.minWeeklyPct = Number(need(i++)); break;
       case '--tasks-dir': o.tasksDir = path.resolve(need(i++)); break;
       case '--templates-dir': o.templatesDir = path.resolve(need(i++)); break;
-      case '--codex-bin': o.codexBin = need(i++); break;
+      case '--codex-bin': case '--agent-bin': o.codexBin = need(i++); break;
       case '--tkm-bin-dir': o.tkmBinDir = path.resolve(need(i++)); break;
       case '--prices': o.prices = JSON.parse(need(i++)); break;
       case '--prices-file': o.pricesFile = path.resolve(need(i++)); break;
@@ -90,14 +100,18 @@ function parseArgs(argv) {
       default: die(`unknown argument: ${argv[i]}`);
     }
   }
-  if (!o.prices && o.pricesFile) {
+  const isAgy = o.agent === 'agy';
+  if (!o.model) o.model = isAgy ? AGY.DEFAULT_MODEL : 'gpt-6.2';
+  if (!o.codexBin) o.codexBin = isAgy ? (fs.existsSync(DEFAULT_AGY_BIN) ? DEFAULT_AGY_BIN : 'agy') : 'codex';
+  if (!o.prices && o.pricesFile && !isAgy) {
     const raw = JSON.parse(fs.readFileSync(o.pricesFile, 'utf8'));
     o.prices = raw[o.model] || raw.default || raw;
   }
   if (!o.tasks) o.tasks = o.dryRun ? 'toy' : 'main';
   if (o.dryRun) {
     o.tasksDir = path.join(HERE, 'tests-fixture', 'tasks');
-    o.codexBin = path.join(HERE, 'tests-fixture', 'fake-codex.js');
+    o.codexBin = path.join(HERE, 'tests-fixture', isAgy ? 'fake-agy.js' : 'fake-codex.js');
+    if (isAgy) o.soBin = path.join(HERE, 'tests-fixture', 'fake-so.js');
     if (!o.out) o.out = path.join(os.tmpdir(), `tkm-bench-dryrun-${Date.now()}`);
     o.templatesDir = path.join(o.out, '_templates');
     o.allowUnfrozen = true;
@@ -105,7 +119,8 @@ function parseArgs(argv) {
   if (!o.estimate && !o.out) die('--out is required');
   if (o.codexBin.includes(path.sep)) o.codexBin = path.resolve(o.codexBin);
   if (!(o.runs >= 1) || !(o.parallel >= 1)) die('--runs and --parallel must be >= 1');
-  if (o.parallel > MAX_PARALLEL) { console.error(`--parallel capped at ${MAX_PARALLEL}`); o.parallel = MAX_PARALLEL; }
+  const cap = isAgy ? MAX_PARALLEL_AGY : MAX_PARALLEL;
+  if (o.parallel > cap) { console.error(`--parallel capped at ${cap}`); o.parallel = cap; }
   return o;
 }
 
@@ -245,6 +260,7 @@ async function runCell(cell, ctx) {
   const ws = path.join(root, 'ws');
   const tmp = path.join(root, 'tmp');
   const started = new Date();
+  const isAgy = ctx.opts.agent === 'agy';
 
   fs.rmSync(cellDir, { recursive: true, force: true });
   fs.mkdirSync(cellDir, { recursive: true });
@@ -254,9 +270,26 @@ async function runCell(cell, ctx) {
   const put = (file, content) => fs.writeFileSync(path.join(cellDir, file), L.redact(content, secrets));
 
   try {
-    // Copy ONLY auth.json into the fresh CODEX_HOME; never modify source account dir.
+    // Copy ONLY the auth files into the fresh home; never modify the source account dir.
     const dstAuth = path.join(codexHome, 'auth.json');
-    if (ctx.opts.dryRun) {
+    if (isAgy) {
+      for (const rel of AGY.AGY_AUTH_FILES) {
+        const dst = path.join(home, rel);
+        fs.mkdirSync(path.dirname(dst), { recursive: true, mode: 0o700 });
+        if (ctx.opts.dryRun) {
+          const body = rel.endsWith('antigravity-oauth-token')
+            ? JSON.stringify({ token: `dry-agy-token-${account.name}-12345678`, auth_method: 'dry', id_token_email: `${account.name}@dry.invalid` })
+            : `dry-${path.basename(rel)}\n`;
+          fs.writeFileSync(dst, body, { mode: 0o600 });
+        } else {
+          const src = path.join(account.home, rel);
+          if (!fs.existsSync(src)) throw Object.assign(new Error(`missing ${rel} in ${account.home}`), { fatal: true });
+          fs.copyFileSync(src, dst);
+          fs.chmodSync(dst, 0o600);
+        }
+      }
+      for (const rel of AGY.AGY_SECRET_FILES) secrets.push(...L.authSecrets(JSON.parse(fs.readFileSync(path.join(home, rel), 'utf8'))));
+    } else if (ctx.opts.dryRun) {
       const dummy = { auth_mode: 'chatgpt', tokens: { access_token: `dry-access-token-${account.name}-12345678`, refresh_token: `dry-refresh-${account.name}-87654321` } };
       fs.writeFileSync(dstAuth, JSON.stringify(dummy), { mode: 0o600 });
       secrets.push(...L.authSecrets(dummy));
@@ -277,7 +310,7 @@ async function runCell(cell, ctx) {
     const basePath = ctx.opts.tkmBinDir ? `${ctx.opts.tkmBinDir}:${process.env.PATH || ''}` : (process.env.PATH || '');
     const envOverrides = {
       HOME: home,
-      CODEX_HOME: codexHome,
+      ...(isAgy ? {} : { CODEX_HOME: codexHome }),
       TMPDIR: tmp,
       XDG_CONFIG_HOME: xdgConfig,
       XDG_DATA_HOME: xdgData,
@@ -301,6 +334,7 @@ async function runCell(cell, ctx) {
 
     // Apply feature toggles & init Codex hooks in isolated config/CODEX_HOME.
     let tkmAvailable = false;
+    let tkmVersion = null;
     let tkmdHandle = null;
     if (ctx.opts.tkmBinDir) {
       const tkmBin = path.join(ctx.opts.tkmBinDir, 'tkm');
@@ -310,7 +344,11 @@ async function runCell(cell, ctx) {
       }
       const fl = spawnSync(tkmBin, ['features', 'list', '--json'], { cwd: ws, env: cellEnv, encoding: 'utf8' });
       if (fl.status === 0) put('tkm-features.json', fl.stdout);
-      const initRes = spawnSync(tkmBin, ['init', '--yes', '--host', 'codex', '--home', codexHome], { cwd: ws, env: cellEnv, encoding: 'utf8' });
+      // agy: run init from the cell HOME (not the workspace repo) so hooks land in <home>/.gemini/config, never in ws/.agents.
+      const initArgs = isAgy ? ['init', '--yes', '--only', 'agy', '--host', 'agy', '--home', path.join(home, '.gemini')] : ['init', '--yes', '--host', 'codex', '--home', codexHome];
+      const initRes = spawnSync(tkmBin, initArgs, { cwd: isAgy ? home : ws, env: cellEnv, encoding: 'utf8' });
+      const ver = spawnSync(tkmBin, ['--version'], { encoding: 'utf8' });
+      tkmVersion = (ver.stdout || '').trim() || null;
       put('tkm-init.txt', initRes.stdout + initRes.stderr);
       tkmdHandle = await startIsolatedTkmd(ctx.opts.tkmBinDir, cellEnv, xdgData, rtDir);
       tkmAvailable = !!tkmdHandle;
@@ -329,10 +367,14 @@ async function runCell(cell, ctx) {
 
     // Run Codex (or fake-codex in dry-run)
     const t0 = Date.now();
-    const codexArgs = ctx.opts.dryRun
+    if (isAgy && ctx.opts.dryRun) env.FAKE_AGY_ACCOUNT = account.name;
+    const agentBin = (isAgy && !ctx.opts.dryRun && account.binary) || ctx.opts.codexBin;
+    const codexArgs = isAgy
+      ? (ctx.opts.dryRun ? ['-p', task.prompt, '--output-format', 'json'] : AGY.agyArgs({ prompt: task.prompt, model: ctx.opts.model, timeoutMin: task.timeout_min }))
+      : ctx.opts.dryRun
       ? [task.prompt]
       : ['exec', '--json', '--model', ctx.opts.model, '--dangerously-bypass-hook-trust', '--dangerously-bypass-approvals-and-sandbox', task.prompt];
-    const proc = await runProc(ctx.opts.codexBin, codexArgs, { cwd: ws, env, timeoutMs: task.timeout_min * 60 * 1000 });
+    const proc = await runProc(agentBin, codexArgs, { cwd: ws, env, timeoutMs: task.timeout_min * 60 * 1000 });
     const duration_s = Math.round((Date.now() - t0) / 100) / 10;
 
     if (tkmdHandle) {
@@ -344,9 +386,19 @@ async function runCell(cell, ctx) {
     put('result.jsonl', proc.stdout);
     put('stderr.txt', proc.stderr);
 
-    const parsed = L.parseCodexJsonl(proc.stdout);
-    const usage = L.codexUsage(parsed);
-    const rollouts = walk(path.join(codexHome, 'sessions'), (p) => p.endsWith('.jsonl')).sort();
+    const rollouts = isAgy
+      ? walk(path.join(home, '.gemini', 'antigravity-cli', 'brain'), (p) => p.endsWith('transcript_full.jsonl')).sort()
+      : walk(path.join(codexHome, 'sessions'), (p) => p.endsWith('.jsonl')).sort();
+    let parsed, usage;
+    if (isAgy) {
+      const a = AGY.parseAgyOutput(proc.stdout);
+      parsed = { num_turns: a.num_turns, is_error: a.is_error, conversation_id: a.conversation_id, status: a.status };
+      usage = a.usage ? AGY.agyUsage(a) : AGY.usageFromTranscript(rollouts.map((f) => fs.readFileSync(f, 'utf8')).join('\n'));
+      usage.source = a.usage ? 'agy-json' : 'transcript';
+    } else {
+      parsed = L.parseCodexJsonl(proc.stdout);
+      usage = L.codexUsage(parsed);
+    }
     const transcript = [proc.stdout, ...rollouts.map((f) => fs.readFileSync(f, 'utf8'))].filter(Boolean).join('\n');
     put('transcript.jsonl', transcript);
 
@@ -373,7 +425,8 @@ async function runCell(cell, ctx) {
     const grade = L.decideGrade(hid.result, suite.result);
 
     const leak = L.scanLeaks(transcript, task, { benchmarksDir: HERE, templatesDir: ctx.opts.templatesDir, cacheDir: CACHE, cellRoot: root });
-    const cost_total_usd = tkmStats.ledger_cost_usd > 0 ? tkmStats.ledger_cost_usd : L.estimateTokenCostUsd(usage, ctx.opts.model);
+    // agy runs on a subscription login: USD cost is N/A, tokens are the measure.
+    const cost_total_usd = isAgy ? 0 : tkmStats.ledger_cost_usd > 0 ? tkmStats.ledger_cost_usd : L.estimateTokenCostUsd(usage, ctx.opts.model);
 
     let out = {
       arm,
@@ -381,12 +434,17 @@ async function runCell(cell, ctx) {
       task: task.id,
       run,
       account: account.name,
+      agent: ctx.opts.agent,
       model: ctx.opts.model,
+      tkm_version: tkmVersion,
+      cost_usd: isAgy ? 'N/A (subscription login)' : undefined,
+      conversation_id: parsed.conversation_id,
       frozen: ctx.frozen,
       dry_run: ctx.opts.dryRun,
       started: started.toISOString(),
       duration_s,
       exit_code: proc.exit,
+      agent_status: parsed.status,
       timed_out: proc.timedOut,
       is_error: parsed.is_error || proc.exit !== 0,
       usage,
@@ -429,7 +487,20 @@ async function main() {
   const tasks = ids.map((id) => loadTask(opts.tasksDir, id));
 
   let accounts;
-  if (opts.dryRun) {
+  const isAgy = opts.agent === 'agy';
+  if (opts.dryRun && isAgy) {
+    accounts = ['agy-d1', 'agy-d2', 'agy-d3', 'agy-d4'].map((name) => ({ name, home: `/tmp/${name}` }));
+  } else if (isAgy) {
+    if (!opts.accountsArg) die('--accounts agy-1,agy-2,... is required for --agent agy');
+    accounts = opts.accountsArg.split(',').map((n) => n.trim()).filter(Boolean).map((n) => {
+      const f = path.join(SO_ACCOUNTS_DIR, `${n}.toml`);
+      if (!fs.existsSync(f)) die(`no so account config for ${n}: ${f}`);
+      const a = AGY.parseAccountToml(fs.readFileSync(f, 'utf8'));
+      if (a.harness !== 'agy' || !a.home) die(`${n}: not an agy account with a home (${f})`);
+      return { name: n, home: a.home, binary: a.binary || null };
+    });
+    accounts = L.selectAccounts(accounts, opts.allowSingleAccount);
+  } else if (opts.dryRun) {
     accounts = [
       { name: 'dry-acct-a', codex_home: '/tmp/dry-a' },
       { name: 'dry-acct-b', codex_home: '/tmp/dry-b' },
@@ -441,6 +512,7 @@ async function main() {
 
   if (opts.estimate) {
     const est = L.estimateRun({ tasks, arms, agent: opts.agent, armsConfig, runs: opts.runs, accounts, model: opts.model, prices: opts.prices });
+    if (isAgy) est.wall = { ...AGY.estimateWall({ tasks, arms, runs: opts.runs, accounts, parallel: opts.parallel, armsConfig }), parallel: opts.parallel };
     console.log(renderEstimate(est));
     return;
   }
@@ -462,9 +534,59 @@ async function main() {
   console.log(`matrix: ${todo.length} cell(s) to run (${matrix.length - todo.length} already done), tkm=${opts.tkmBinDir || 'unavailable'}`);
 
   let failed = 0;
+  let guardStopped = false;
   const queue = todo.slice();
   const completed = [];
-  await Promise.all(Array.from({ length: Math.min(opts.parallel, queue.length || 1) }, async () => {
+  if (isAgy) {
+    const snapshot = (ns) => {
+      const r = spawnSync(opts.soBin, ['account', 'list', '--json'], { encoding: 'utf8', timeout: 60000 });
+      let list = [];
+      try { list = JSON.parse(r.stdout); } catch (_) { /* leaves every account missing -> guard stops */ }
+      return AGY.accountSnapshot(list, ns);
+    };
+    const qlog = path.join(opts.out, 'quota.jsonl');
+    const logQuota = (rec) => fs.appendFileSync(qlog, JSON.stringify({ at: new Date().toISOString(), ...rec }) + '\n');
+    let round = 0;
+    while (queue.length) {
+      const batch = AGY.nextBatch(queue, opts.parallel);
+      const bnames = batch.map((c) => c.account.name);
+      const before = snapshot(bnames);
+      const guard = AGY.quotaGuard(before, bnames, { minWeeklyPct: opts.minWeeklyPct });
+      round++;
+      if (!guard.ok) {
+        logQuota({ event: 'guard_stop', round, accounts: bnames, before, reasons: guard.reasons });
+        console.error(`QUOTA GUARD: stopping before round ${round}: ${guard.reasons.join('; ')}`);
+        guardStopped = true;
+        break;
+      }
+      for (const c of batch) queue.splice(queue.indexOf(c), 1);
+      const tags = batch.map((c) => `${c.arm}/${c.task.id}/r${c.run}[${c.account.name}]`);
+      console.log(`round ${round}: ${tags.join(' ')} (${queue.length} cell(s) queued after this round)`);
+      let fatal = false;
+      const results = await Promise.all(batch.map(async (c, i) => {
+        try { return await runCell(c, ctx); } catch (e) {
+          failed++;
+          console.error(`${tags[i]} ERROR ${e.message}`);
+          if (e.fatal) fatal = true;
+          return null;
+        }
+      }));
+      const after = snapshot(bnames);
+      const delta = AGY.quotaDelta(before, after);
+      logQuota({ event: 'batch', round, cells: tags, before, after, used: delta });
+      batch.forEach((c, i) => {
+        const r = results[i];
+        if (!r) return;
+        const q = { before: before[c.account.name], after: after[c.account.name], used: delta[c.account.name], round, parallel_in_round: batch.length, shared_account_note: 'delta includes any other so runs active on the account' };
+        r.quota = q;
+        r.quota_used_pct = q.used.weekly_used_pct;
+        fs.writeFileSync(path.join(opts.out, `${c.arm}__${c.task.id}__r${c.run}`, 'cell.json'), JSON.stringify(r, null, 2) + '\n');
+        completed.push(r);
+        console.log(`${tags[i]} ${r.pass ? 'PASS' : 'FAIL'}${r.invalid ? ' INVALID' : ''} tokens=${r.usage.total_tokens} wk-quota=${q.used.weekly_used_pct}pp ${r.duration_s}s`);
+      });
+      if (fatal) { queue.length = 0; }
+    }
+  } else await Promise.all(Array.from({ length: Math.min(opts.parallel, queue.length || 1) }, async () => {
     while (queue.length) {
       const c = queue.shift();
       const tag = `${c.arm}/${c.task.id}/r${c.run}[${c.account.name}]`;
@@ -480,7 +602,7 @@ async function main() {
     }
   }));
 
-  if (opts.dryRun) {
+  if (opts.dryRun || isAgy) {
     const cells = matrix.map((c) => {
       const f = path.join(opts.out, `${c.arm}__${c.task.id}__r${c.run}`, 'cell.json');
       return fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null;
@@ -490,8 +612,8 @@ async function main() {
     console.log('\n' + md);
   }
 
-  console.log(`done -> ${opts.out}${failed ? ` (${failed} cell(s) errored)` : ''}`);
-  process.exit(failed ? 1 : 0);
+  console.log(`done -> ${opts.out}${failed ? ` (${failed} cell(s) errored)` : ''}${guardStopped ? ' (STOPPED by quota guard; rerun the same command to resume)' : ''}`);
+  process.exit(guardStopped ? 3 : failed ? 1 : 0);
 }
 
 module.exports = { parseArgs, loadTask };

@@ -5,6 +5,7 @@ const UNAVAILABLE_PATTERNS = [
   [/\b429\b|too many requests|rate[_ ]limit/i, 'http_429'],
   [/\b401\b|unauthorized|invalid[_ ]api[_ ]key|authentication failed/i, 'http_401'],
   [/\b403\b|forbidden|quota[_ ]exceeded|insufficient[_ ]quota/i, 'http_403'],
+  [/resource[_ ]exhausted/i, 'http_429'],
   [/token expired|re-?authenticate|login required/i, 'auth_expired'],
 ];
 

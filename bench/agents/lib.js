@@ -530,6 +530,8 @@ function summarize(cells) {
     input_tokens_median: u('input_tokens'),
     cached_input_tokens_median: u('cached_input_tokens'),
     output_tokens_median: u('output_tokens'),
+    total_tokens_median: u('total_tokens'),
+    duration_median: median(cells.map((c) => c.duration_s)),
     quota_used_pct_median: median(cells.map((c) => c.quota_used_pct)),
     keepalive_pings_total: tm('keepalive_pings'),
     context_budget_events_total: tm('context_budget_events'),

@@ -175,11 +175,30 @@ function agyArgs({ prompt, model = DEFAULT_MODEL, timeoutMin }) {
   return a;
 }
 
+// Expected minutes per cell by session kind (agent work + grading). Idle waits are inside the long kinds.
+const DEFAULT_MINUTES = { short: 12, long_5m: 19, long_1h: 75 };
+
+function estimateWall({ tasks, arms, runs, accounts, parallel, agent = 'agy', armsConfig = null, minutes = DEFAULT_MINUTES }) {
+  const L = require('./lib');
+  const kind = (t) => t.session_kind || (t.timeout_min >= 60 ? 'long_1h' : 'short');
+  const matrix = L.buildMatrix({ arms, tasks, runs, accounts, agent, armsConfig });
+  const queue = matrix.slice();
+  let wall = 0, rounds = 0;
+  while (queue.length) {
+    const batch = nextBatch(queue, parallel);
+    for (const c of batch) queue.splice(queue.indexOf(c), 1);
+    wall += Math.max(...batch.map((c) => minutes[kind(c.task)] || minutes.short));
+    rounds++;
+  }
+  const serial = matrix.reduce((s, c) => s + (minutes[kind(c.task)] || minutes.short), 0);
+  return { cells: matrix.length, rounds, wall_min: wall, serial_min: serial, minutes };
+}
+
 const transcriptRel = (id) => `.gemini/antigravity-cli/brain/${id}/.system_generated/logs/transcript_full.jsonl`;
 
 module.exports = {
   AGY_AUTH_FILES, AGY_SECRET_FILES, DEFAULT_MODEL, MIN_WEEKLY_PCT,
   parseAgyOutput, agyUsage, normalizeUsage, usageFromTranscript, agySegments,
   parseHeadroom, accountSnapshot, quotaGuard, quotaDelta, nextBatch,
-  parseAccountToml, agyArgs, transcriptRel,
+  parseAccountToml, agyArgs, transcriptRel, estimateWall, DEFAULT_MINUTES,
 };

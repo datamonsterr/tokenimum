@@ -6,6 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const L = require('./lib');
+const AGY = require('./agy');
 
 function parseArgs(argv) {
   const o = {
@@ -15,8 +16,9 @@ function parseArgs(argv) {
     armsFile: fs.existsSync(path.join(__dirname, 'arms.json')) ? path.join(__dirname, 'arms.json') : null,
     runs: 3,
     accountsCount: 2,
+    parallel: 4,
     accountsFile: null,
-    model: 'gpt-6.2',
+    model: null,
     prices: null,
     pricesFile: fs.existsSync(path.join(__dirname, 'prices.json')) ? path.join(__dirname, 'prices.json') : null,
     tasksDir: path.join(__dirname, 'tasks'),
@@ -40,6 +42,7 @@ function parseArgs(argv) {
         break;
       }
       case '--model': o.model = need(i++); break;
+      case '--parallel': o.parallel = Number(need(i++)); break;
       case '--prices': o.prices = JSON.parse(need(i++)); break;
       case '--prices-file': o.pricesFile = path.resolve(need(i++)); break;
       case '--tasks-dir': o.tasksDir = path.resolve(need(i++)); break;
@@ -47,7 +50,8 @@ function parseArgs(argv) {
       default: console.error(`unknown arg: ${argv[i]}`); process.exit(2);
     }
   }
-  if (!o.prices && o.pricesFile) {
+  if (!o.model) o.model = o.agent === 'agy' ? AGY.DEFAULT_MODEL : 'gpt-6.2';
+  if (!o.prices && o.pricesFile && o.agent !== 'agy') {
     const raw = JSON.parse(fs.readFileSync(o.pricesFile, 'utf8'));
     o.prices = raw[o.model] || raw.default || raw;
   }
@@ -78,8 +82,13 @@ function renderEstimate(est) {
     `- Runs per arm x task: ${est.runs_per_arm_task}`,
     `- Total agent runs: **${est.total_runs}**`,
     `- Total estimated tokens (input + output): **${fmtInt(est.total_tokens)}**`,
-    `- ${priceLabel}`,
-    `- Estimated cost: **$${est.estimated_cost_usd.toFixed(2)}**`,
+    ...(est.agent === 'agy'
+      ? ['- Cost in USD: **N/A (subscription login)**; token figures below are rough profile-based estimates, not measurements']
+      : [`- ${priceLabel}`, `- Estimated cost: **$${est.estimated_cost_usd.toFixed(2)}**`]),
+    ...(est.wall ? [
+      `- Expected wall time (${est.wall.rounds} rounds of up to ${est.wall.parallel} parallel cells, one per account): **${(est.wall.wall_min / 60).toFixed(1)} h** (serial would be ${(est.wall.serial_min / 60).toFixed(1)} h)`,
+      `- Assumed minutes per cell: short ${est.wall.minutes.short}, long_5m ${est.wall.minutes.long_5m} (incl. ~6 min idle), long_1h ${est.wall.minutes.long_1h} (incl. ~62 min idle); calibrate from the pilot`,
+    ] : []),
     '',
     '### Per account',
     '| account | runs | est. tokens |',
@@ -88,9 +97,10 @@ function renderEstimate(est) {
   for (const name of Object.keys(est.runs_per_account).sort()) {
     lines.push(`| ${name} | ${est.runs_per_account[name]} | ${fmtInt(est.tokens_per_account[name])} |`);
   }
-  lines.push('', '### Per task (across all arms)', '| task | total runs | tokens/run | total tokens | est. cost |', '| --- | --- | --- | --- | --- |');
+  const agy = est.agent === 'agy';
+  lines.push('', '### Per task (across all arms)', `| task | total runs | tokens/run | total tokens |${agy ? '' : ' est. cost |'}`, `| --- | --- | --- | --- |${agy ? '' : ' --- |'}`);
   for (const [id, t] of Object.entries(est.per_task)) {
-    lines.push(`| ${id} | ${t.runs} | ${fmtInt(t.tokens_per_run)} | ${fmtInt(t.total_tokens)} | $${t.estimated_cost_usd.toFixed(2)} |`);
+    lines.push(`| ${id} | ${t.runs} | ${fmtInt(t.tokens_per_run)} | ${fmtInt(t.total_tokens)} |${agy ? '' : ` $${t.estimated_cost_usd.toFixed(2)} |`}`);
   }
   return lines.join('\n');
 }
@@ -100,10 +110,13 @@ if (require.main === module) {
   const armsConfig = o.armsFile ? JSON.parse(fs.readFileSync(o.armsFile, 'utf8')) : null;
   const tasks = loadTasks(o.tasksDir, o.tasks);
   const arms = L.parseArmsSpec(o.arms, o.agent, armsConfig);
-  const accounts = o.accountsFile
+  const accounts = o.agent === 'agy' && !o.accountsFile
+    ? Array.from({ length: o.accountsCount }, (_, i) => ({ name: `agy-${i + 1}`, home: `/placeholder/${i}` }))
+    : o.accountsFile
     ? JSON.parse(fs.readFileSync(o.accountsFile, 'utf8'))
     : Array.from({ length: o.accountsCount }, (_, i) => ({ name: `account-${String.fromCharCode(97 + i)}`, codex_home: `/placeholder/${i}` }));
   const est = L.estimateRun({ tasks, arms, agent: o.agent, armsConfig, runs: o.runs, accounts, model: o.model, prices: o.prices });
+  if (o.agent === 'agy') est.wall = { ...AGY.estimateWall({ tasks, arms, runs: o.runs, accounts, parallel: o.parallel, armsConfig }), parallel: o.parallel };
   console.log(o.json ? JSON.stringify(est, null, 2) : renderEstimate(est));
 }
 

@@ -175,3 +175,15 @@ test('agy invocation and auth file list', () => {
 test('agy transcripts are located under brain/*/.system_generated/logs', () => {
   assert.equal(A.transcriptRel('abc'), '.gemini/antigravity-cli/brain/abc/.system_generated/logs/transcript_full.jsonl');
 });
+
+// ── wall-time estimate ───────────────────────────────────────────────────────
+test('estimateWall simulates rounds where each round lasts as long as its slowest cell', () => {
+  const accounts = ['a', 'b'].map((name) => ({ name }));
+  const tasks = [{ id: 's', session_kind: 'short' }, { id: 'l', session_kind: 'long_1h', idle_wait_s: 3700 }];
+  const w = A.estimateWall({ tasks, arms: ['off'], runs: 2, accounts, parallel: 2, agent: 'agy', armsConfig: ARMS_CFG, minutes: { short: 10, long_5m: 20, long_1h: 70 } });
+  // matrix: s/r1->a, s/r2->b, l/r1->b, l/r2->a  => round1 {s1,s2}=10, round2 {l1,l2}=70
+  assert.equal(w.cells, 4);
+  assert.equal(w.rounds, 2);
+  assert.equal(w.wall_min, 80);
+  assert.equal(w.serial_min, 160);
+});
