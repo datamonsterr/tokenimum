@@ -383,13 +383,17 @@ fn extract_clairic_candidates(
         latency_ms: u32::try_from(extracted.latency_ms).unwrap_or(u32::MAX),
         shadow: false,
     };
-    let _ = store.insert_decision_with_context(
+    if let Err(error) = store.insert_decision_with_context(
         &item,
         Some(Timestamp(now)),
         Some(&job.repo),
         Some(record.id),
         Some(&evidence),
-    );
+    ) {
+        context
+            .daemon
+            .log_error(&format!("fold: decision ledger row lost: {error}"));
+    }
     let observations = facts::observe::observe(session);
     let deterministic_ids: BTreeSet<String> = facts::extract::extract(&observations)
         .into_iter()

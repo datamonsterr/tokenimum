@@ -131,7 +131,78 @@ enum DbWrite {
     Ping(KeepalivePingRecord),
     Saving(KeepaliveSavingRecord),
     RoutingTurn(RoutingTurnRecord),
-    Flush(oneshot::Sender<()>),
+    /// Close the queue, persist everything already enqueued, then acknowledge.
+    Shutdown(oneshot::Sender<()>),
+}
+
+impl DbWrite {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Session(_) => "keepalive session",
+            Self::Ping(_) => "keepalive ping",
+            Self::Saving(_) => "keepalive saving",
+            Self::RoutingTurn(_) => "routing turn",
+            Self::Shutdown(_) => "shutdown",
+        }
+    }
+}
+
+/// Delays between attempts to land one ledger write (the last attempt has no delay after it).
+const DB_RETRY_DELAYS_MS: [u64; 6] = [20, 40, 80, 160, 320, 640];
+
+/// Queue a ledger write; a closed queue is logged rather than silently dropped.
+fn enqueue(daemon: &Daemon, tx: &mpsc::UnboundedSender<DbWrite>, op: DbWrite) {
+    if let Err(error) = tx.send(op) {
+        daemon.log_error(&format!(
+            "proxy ledger write dropped: {} after writer shutdown",
+            error.0.label()
+        ));
+    }
+}
+
+/// Apply one write, reusing `store` and reopening it through the daemon backing as needed.
+fn apply_write(daemon: &Daemon, store: &mut Option<tkm_store::Store>, op: &DbWrite) {
+    let mut last = String::new();
+    for attempt in 0..=DB_RETRY_DELAYS_MS.len() {
+        if store.is_none() {
+            match daemon.backing.open() {
+                Ok(opened) => *store = Some(opened),
+                Err(error) => {
+                    last = format!("open: {error}");
+                    if !error.is_locked() {
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(conn) = store.as_ref() {
+            let result = match op {
+                DbWrite::Session(rec) => conn.upsert_keepalive_session(rec),
+                DbWrite::Ping(rec) => conn.insert_keepalive_ping(rec),
+                DbWrite::Saving(rec) => conn.insert_keepalive_saving(rec),
+                DbWrite::RoutingTurn(rec) => conn.insert_routing_turn(rec),
+                DbWrite::Shutdown(_) => return,
+            };
+            match result {
+                Ok(()) => return,
+                Err(error) => {
+                    last = format!("write: {error}");
+                    if !error.is_locked() {
+                        // Possibly a broken connection: reopen for the next write.
+                        *store = None;
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(delay) = DB_RETRY_DELAYS_MS.get(attempt) {
+            std::thread::sleep(Duration::from_millis(*delay));
+        }
+    }
+    daemon.log_error(&format!(
+        "proxy ledger write failed: {} ({last})",
+        op.label()
+    ));
 }
 
 #[derive(Clone)]
@@ -150,7 +221,6 @@ pub struct ProxyServer {
     stop: Option<oneshot::Sender<()>>,
     server_task: JoinHandle<()>,
     session_end_task: JoinHandle<()>,
-    db_task: JoinHandle<()>,
     db_tx: mpsc::UnboundedSender<DbWrite>,
     cache: Arc<Mutex<SessionCache>>,
 }
@@ -182,37 +252,22 @@ impl ProxyServer {
 
         let cache = Arc::new(Mutex::new(SessionCache::default()));
         let (db_tx, mut db_rx) = mpsc::unbounded_channel::<DbWrite>();
-        let db_path = daemon.paths().db.clone();
-        let db_task = tokio::spawn(async move {
-            while let Some(op) = db_rx.recv().await {
-                if let DbWrite::Flush(done) = op {
+        let writer_daemon = daemon.clone();
+        // A plain thread, so an unfinished writer never blocks runtime teardown; it ends when
+        // every sender is gone or on `Shutdown`.
+        std::thread::spawn(move || {
+            let mut store: Option<tkm_store::Store> = None;
+            while let Some(op) = db_rx.blocking_recv() {
+                if let DbWrite::Shutdown(done) = op {
+                    // Refuse new writes, then persist what is already queued.
+                    db_rx.close();
+                    while let Ok(pending) = db_rx.try_recv() {
+                        apply_write(&writer_daemon, &mut store, &pending);
+                    }
                     let _ = done.send(());
-                    continue;
+                    return;
                 }
-                let path = db_path.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    if let Some(parent) = path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    if let Ok(store) = tkm_store::Store::open(&path) {
-                        match op {
-                            DbWrite::Session(rec) => {
-                                let _ = store.upsert_keepalive_session(&rec);
-                            }
-                            DbWrite::Ping(rec) => {
-                                let _ = store.insert_keepalive_ping(&rec);
-                            }
-                            DbWrite::Saving(rec) => {
-                                let _ = store.insert_keepalive_saving(&rec);
-                            }
-                            DbWrite::RoutingTurn(rec) => {
-                                let _ = store.insert_routing_turn(&rec);
-                            }
-                            DbWrite::Flush(_) => {}
-                        }
-                    }
-                })
-                .await;
+                apply_write(&writer_daemon, &mut store, &op);
             }
         });
         let state = ProxyState {
@@ -250,7 +305,6 @@ impl ProxyServer {
             stop: Some(stop_tx),
             server_task,
             session_end_task,
-            db_task,
             db_tx,
             cache,
         })
@@ -292,10 +346,9 @@ impl ProxyServer {
         }
         let _ = self.server_task.await;
         let (tx, rx) = oneshot::channel();
-        if self.db_tx.send(DbWrite::Flush(tx)).is_ok() {
+        if self.db_tx.send(DbWrite::Shutdown(tx)).is_ok() {
             let _ = rx.await;
         }
-        self.db_task.abort();
     }
 }
 
@@ -482,15 +535,15 @@ fn extended_thinking_enabled(val: &serde_json::Value) -> bool {
 }
 
 fn record_session(state: &ProxyState, record: KeepaliveSessionRecord) {
-    let _ = state.db_tx.send(DbWrite::Session(record));
+    enqueue(&state.daemon, &state.db_tx, DbWrite::Session(record));
 }
 
 fn record_ping(state: &ProxyState, record: KeepalivePingRecord) {
-    let _ = state.db_tx.send(DbWrite::Ping(record));
+    enqueue(&state.daemon, &state.db_tx, DbWrite::Ping(record));
 }
 
 fn record_saving(state: &ProxyState, record: KeepaliveSavingRecord) {
-    let _ = state.db_tx.send(DbWrite::Saving(record));
+    enqueue(&state.daemon, &state.db_tx, DbWrite::Saving(record));
 }
 
 async fn handle_proxy(State(state): State<ProxyState>, req: Request) -> Response {
@@ -636,10 +689,11 @@ async fn handle_proxy(State(state): State<ProxyState>, req: Request) -> Response
         routing_eval,
         settings.pricing.clone(),
         state.db_tx.clone(),
+        state.daemon.clone(),
     );
     let stream = stream::unfold(
         stream_state,
-        |(mut resp, mut tracker, mut eval, pricing, db_tx)| async move {
+        |(mut resp, mut tracker, mut eval, pricing, db_tx, daemon)| async move {
             match resp.chunk().await {
                 Ok(Some(chunk)) => {
                     if let Some(t) = tracker.as_mut() {
@@ -647,30 +701,34 @@ async fn handle_proxy(State(state): State<ProxyState>, req: Request) -> Response
                     }
                     Some((
                         Ok::<Bytes, std::io::Error>(chunk),
-                        (resp, tracker, eval, pricing, db_tx),
+                        (resp, tracker, eval, pricing, db_tx, daemon),
                     ))
                 }
                 Ok(None) => {
                     if let (Some(t), Some((session_key, host, ev))) = (tracker.take(), eval.take())
                     {
                         let realized_cost_usd = t.finish(&pricing, &ev.routed_model);
-                        let _ = db_tx.send(DbWrite::RoutingTurn(RoutingTurnRecord {
-                            session_key,
-                            host,
-                            original_model: ev.original_model,
-                            routed_model: ev.routed_model,
-                            decision: ev.decision,
-                            confidence: ev.confidence,
-                            estimated_saving_usd: ev.estimated_saving_usd,
-                            realized_cost_usd,
-                            routed_at: now_ms(),
-                        }));
+                        enqueue(
+                            &daemon,
+                            &db_tx,
+                            DbWrite::RoutingTurn(RoutingTurnRecord {
+                                session_key,
+                                host,
+                                original_model: ev.original_model,
+                                routed_model: ev.routed_model,
+                                decision: ev.decision,
+                                confidence: ev.confidence,
+                                estimated_saving_usd: ev.estimated_saving_usd,
+                                realized_cost_usd,
+                                routed_at: now_ms(),
+                            }),
+                        );
                     }
                     None
                 }
                 Err(err) => Some((
                     Err(std::io::Error::other(err.to_string())),
-                    (resp, tracker, eval, pricing, db_tx),
+                    (resp, tracker, eval, pricing, db_tx, daemon),
                 )),
             }
         },
