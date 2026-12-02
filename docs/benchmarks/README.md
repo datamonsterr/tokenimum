@@ -111,4 +111,4 @@ Sum of total tokens across all 12 cells: `off` **10.99M**, `context_budget` **5.
 
 ### Decision
 
-Features stay **off by default**. On Codex, the 100k default is inert. A lower Codex threshold saves tokens without hurting pass rate on these tasks, but tokenimum's re-injection did not work in `codex exec`. Next: investigate re-injection on Codex (issue to be filed), and consider a Codex-specific default threshold only after that.
+Features stay **off by default**. On Codex, the 100k default is inert. A lower Codex threshold saves tokens without hurting pass rate on these tasks, but tokenimum's re-injection did not work in `codex exec`. Next: investigate re-injection on Codex ([#77](https://github.com/datamonsterr/tokenimum/issues/77)), and consider a Codex-specific default threshold only after that.
