@@ -197,7 +197,14 @@ pub fn build_request(
 ) -> Request {
     let host_event = payload
         .as_object()
-        .and_then(|o| o.get("hook_event_name"))
+        .and_then(|o| {
+            o.get("hook_event_name").or_else(|| {
+                // agy 1.5.x spells the field in camelCase.
+                (host == Host::Agy)
+                    .then(|| o.get("hookEventName"))
+                    .flatten()
+            })
+        })
         .and_then(|v| v.as_str())
         .map(str::to_owned);
 

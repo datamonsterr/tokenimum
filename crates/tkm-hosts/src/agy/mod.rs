@@ -112,8 +112,15 @@ fn native_event(request: &Request) -> Result<&str, AdapterError> {
     if !request.payload.is_object() {
         return Err(crate::writer::invalid("payload must be an object"));
     }
+    // agy 1.5.x puts the event name in the payload as `hookEventName`; older builds
+    // used `hook_event_name` or a `--host-event` flag.
     request
         .host_event
         .as_deref()
+        .or_else(|| {
+            ["hookEventName", "hook_event_name"]
+                .iter()
+                .find_map(|key| request.payload.get(key).and_then(serde_json::Value::as_str))
+        })
         .ok_or_else(|| crate::writer::invalid("native event is missing"))
 }
