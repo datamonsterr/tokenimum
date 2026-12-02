@@ -376,7 +376,13 @@ async fn api_key_schedules_ping_resets_on_real_request_records_ledger_and_never_
 
     // Before a resuming real request, pings are pure cost (0 realized savings).
     {
+        // The writer thread runs on real time: wait for the row, not for a fixed delay.
         let store = Store::open(&env.paths.db).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while store.keepalive_totals().unwrap().pings < 1 && std::time::Instant::now() < deadline {
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let before = store.keepalive_totals().unwrap();
         assert_eq!(before.pings, 1);
         assert!(before.gross_cost_usd > 0.0);
