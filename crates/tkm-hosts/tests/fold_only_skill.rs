@@ -6,7 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tkm_hosts::AdapterError;
-use tkm_hosts::fold_only::skill::{SkillOptions, install, render, skill_path, uninstall};
+use tkm_hosts::fold_only::skill::{
+    SkillOptions, SkillStatus, install, render, skill_path, status, uninstall,
+};
 use tkm_proto::Host;
 
 struct Scratch(PathBuf);
@@ -353,4 +355,39 @@ fn uninstall_keeps_directory_that_holds_other_files() {
     assert!(!dir.join("SKILL.md").exists());
     assert!(dir.join("notes.md").is_file());
     assert!(scratch.0.join("skills").is_dir());
+}
+
+#[test]
+fn status_ignores_the_version_stamp_only() {
+    let current = render(Host::Claude);
+    let restamped = current.replace(
+        &format!("version={} ", env!("CARGO_PKG_VERSION")),
+        "version=0.0.1 ",
+    );
+    assert_ne!(current, restamped);
+    assert_eq!(status(Host::Claude, Some(&restamped)), SkillStatus::Current);
+    assert_eq!(
+        status(Host::Claude, Some(&format!("{restamped}extra\n"))),
+        SkillStatus::Outdated
+    );
+    assert_eq!(status(Host::Claude, None), SkillStatus::Missing);
+}
+
+#[test]
+fn install_leaves_a_version_only_difference_and_refreshes_a_changed_body() {
+    let scratch = Scratch::new();
+    let path = skill_path(Host::Claude, &scratch.0, None).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let restamped = render(Host::Claude).replace(
+        &format!("version={} ", env!("CARGO_PKG_VERSION")),
+        "version=0.0.1 ",
+    );
+    fs::write(&path, &restamped).unwrap();
+    let report = install(Host::Claude, &scratch.0, None, SkillOptions::default()).unwrap();
+    assert_eq!(report.changed_files, Vec::<PathBuf>::new());
+    assert_eq!(fs::read_to_string(&path).unwrap(), restamped);
+    fs::write(&path, format!("{restamped}stale\n")).unwrap();
+    let report = install(Host::Claude, &scratch.0, None, SkillOptions::default()).unwrap();
+    assert_eq!(report.changed_files, vec![path.clone()]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), render(Host::Claude));
 }

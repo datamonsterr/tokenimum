@@ -24,6 +24,10 @@ use crate::{cli::DoctorArgs, ctx::Ctx, error::CliError};
 /// Returns output errors. Failed checks produce report lines and exit 1;
 /// checks never start a daemon. With a key, explicit model probes record their
 /// attempts in the database; other checks use read-only database access.
+///
+/// `host_health` (the fold-only fallback) reflects hook, harness and shim health only. A
+/// missing skill or instructions block still exits 1 but never records a fallback; an
+/// outdated skill (body differs, version stamp ignored) is a warning.
 #[allow(clippy::too_many_lines)] // Independent diagnostics continue after each failed check.
 pub fn run(ctx: &mut Ctx<'_>, args: &DoctorArgs) -> Result<ExitCode, CliError> {
     let mut failed = false;
@@ -100,8 +104,8 @@ pub fn run(ctx: &mut Ctx<'_>, args: &DoctorArgs) -> Result<ExitCode, CliError> {
                 for record in &records {
                     let fallback = store.host_fold_only(record.host).unwrap_or(false);
                     match installed(ctx, &registry, connection, record, fallback) {
-                        Ok((healthy, hooks_present)) => {
-                            failed |= !healthy;
+                        Ok((healthy, hooks_present, clean)) => {
+                            failed |= !clean;
                             if state::metadata(record)?.mode == "fold-only" && !hooks_present {
                                 continue;
                             }
@@ -177,10 +181,13 @@ fn installed(
     connection: &rusqlite::Connection,
     record: &InstallRecord,
     fallback: bool,
-) -> Result<(bool, bool), CliError> {
+) -> Result<(bool, bool, bool), CliError> {
     let metadata = state::metadata(record)?;
     let host = record.host.as_str();
+    // `healthy` covers hooks, harness and shim only: it feeds `host_health`, which gates the
+    // fold-only fallback. Instructions and skill problems only set `clean` (exit code).
     let mut healthy = true;
+    let mut clean = true;
     let fold_only = metadata.mode == "fold-only";
     let hooks = match registry
         .get(record.host)
@@ -221,7 +228,7 @@ fn installed(
                     &format!("{host} instructions"),
                     &repo.display().to_string(),
                 )?;
-                healthy &= present;
+                clean &= present;
             }
         }
     } else {
@@ -251,15 +258,17 @@ fn installed(
     if metadata.skill
         && let Some(path) = skill::skill_path(record.host, &record.agent_home, None)
     {
-        let present =
-            std::fs::read_to_string(&path).is_ok_and(|text| text == skill::render(record.host));
-        line(
-            ctx,
-            if present { "ok" } else { "fail" },
-            &format!("{host} skill"),
-            &path.display().to_string(),
-        )?;
-        healthy &= present;
+        let text = std::fs::read_to_string(&path).ok();
+        let shown = path.display().to_string();
+        let name = format!("{host} skill");
+        match skill::status(record.host, text.as_deref()) {
+            skill::SkillStatus::Current => line(ctx, "ok", &name, &shown)?,
+            skill::SkillStatus::Outdated => line(ctx, "warn", &name, "outdated; run tkm init")?,
+            skill::SkillStatus::Missing => {
+                line(ctx, "fail", &name, &shown)?;
+                clean = false;
+            }
+        }
     }
     match state::binaries(record.host)
         .iter()
@@ -312,7 +321,7 @@ fn installed(
         healthy &= ok;
     }
     events(ctx, connection, record)?;
-    Ok((healthy, hooks_present))
+    Ok((healthy, hooks_present, clean && healthy))
 }
 
 fn events(
