@@ -713,38 +713,37 @@ impl Daemon {
             return;
         }
 
-        let has_existing = existing_path.as_ref().is_some_and(|p| p.exists()) || md_path.exists();
-        let (state_path, parsed_state, newly_written) = if has_existing {
-            let jp = json_path.clone();
-            let parsed = tokio::task::spawn_blocking(move || {
-                std::fs::read_to_string(&jp)
-                    .ok()
-                    .and_then(|text| serde_json::from_str::<ContextStateFile>(&text).ok())
-            })
-            .await
-            .ok()
-            .flatten();
-            (
-                Some(existing_path.unwrap_or_else(|| md_path.clone())),
-                parsed,
-                None,
-            )
-        } else if let Some(input) = self.collect_snapshot_input(tag) {
-            if let Some((written_md, written_json, sf)) = self
-                .write_session_state(&input, tokens, threshold, now)
+        let fresh_write = if let Some(input) = self.collect_snapshot_input(tag) {
+            self.write_session_state(&input, tokens, threshold, now)
                 .await
-            {
+        } else {
+            None
+        };
+        let (state_path, parsed_state, newly_written) =
+            if let Some((written_md, written_json, sf)) = fresh_write {
                 (
                     Some(written_md.clone()),
                     Some(sf),
                     Some((written_md, written_json)),
                 )
+            } else if existing_path.as_ref().is_some_and(|p| p.exists()) || md_path.exists() {
+                let jp = json_path.clone();
+                let parsed = tokio::task::spawn_blocking(move || {
+                    std::fs::read_to_string(&jp)
+                        .ok()
+                        .and_then(|text| serde_json::from_str::<ContextStateFile>(&text).ok())
+                })
+                .await
+                .ok()
+                .flatten();
+                (
+                    Some(existing_path.unwrap_or_else(|| md_path.clone())),
+                    parsed,
+                    None,
+                )
             } else {
                 (None, None, None)
-            }
-        } else {
-            (None, None, None)
-        };
+            };
 
         let ts = Timestamp(i64::try_from(now).unwrap_or(i64::MAX));
         let mut guard = lock(&self.state);

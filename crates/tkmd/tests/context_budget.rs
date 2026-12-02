@@ -1193,3 +1193,138 @@ async fn codex_compaction_without_prior_crossing_writes_state_and_reinjects() {
         "missing context_budget.compacted event"
     );
 }
+
+#[tokio::test]
+async fn codex_compacts_twice_refreshes_state_file() {
+    let env = Env::new();
+    std::fs::create_dir_all(env.paths.global_config.parent().unwrap()).unwrap();
+    std::fs::write(
+        &env.paths.global_config,
+        "[features]\ncontext_budget = true\n",
+    )
+    .unwrap();
+
+    let rollout = env.dir.path().join("rollout.jsonl");
+    write_codex_rollout(&rollout, &[(10_000, 1_000, 500, "implement backlog fix")]);
+
+    let daemon = daemon_with_file_settings(&env);
+    daemon
+        .handle(codex_req(
+            &env,
+            EventKind::SessionStart,
+            "SessionStart",
+            &rollout,
+            json!({"source": "startup"}),
+        ))
+        .await;
+    daemon
+        .handle(codex_req(
+            &env,
+            EventKind::Prompt,
+            "UserPromptSubmit",
+            &rollout,
+            json!({"prompt": "implement backlog fix", "turn_id": "t1"}),
+        ))
+        .await;
+    daemon
+        .handle(codex_req(
+            &env,
+            EventKind::ToolDone,
+            "PostToolUse",
+            &rollout,
+            json!({
+                "turn_id": "t1",
+                "tool_name": "apply_patch",
+                "tool_use_id": "call_1",
+                "tool_input": {
+                    "command": "*** Begin Patch\n*** Update File: src/lib.rs\n@@\n-a\n+b\n*** End Patch\n"
+                },
+                "tool_response": "Success. Updated the following files:\nM src/lib.rs\n"
+            }),
+        ))
+        .await;
+
+    // First compaction writes the initial state file.
+    let compact_1 = daemon
+        .handle(codex_req(
+            &env,
+            EventKind::SessionStart,
+            "SessionStart",
+            &rollout,
+            json!({"source": "compact"}),
+        ))
+        .await;
+    daemon.flush_now().await;
+    let parsed_1: Value = serde_json::from_str(&compact_1.stdout).expect("first compact reply");
+    let resumed_1 = parsed_1["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("additionalContext present on first SessionStart(compact)");
+    assert!(resumed_1.contains("src/lib.rs"), "{resumed_1}");
+
+    // New PostToolUse path arrives between compactions.
+    daemon
+        .handle(codex_req(
+            &env,
+            EventKind::ToolDone,
+            "PostToolUse",
+            &rollout,
+            json!({
+                "turn_id": "t2",
+                "tool_name": "apply_patch",
+                "tool_use_id": "call_2",
+                "tool_input": {
+                    "command": "*** Begin Patch\n*** Update File: src/main.rs\n@@\n-x\n+y\n*** End Patch\n"
+                },
+                "tool_response": "Success. Updated the following files:\nM src/main.rs\n"
+            }),
+        ))
+        .await;
+
+    // Second compaction should refresh the state file and inject the updated summary.
+    let compact_2 = daemon
+        .handle(codex_req(
+            &env,
+            EventKind::SessionStart,
+            "SessionStart",
+            &rollout,
+            json!({"source": "compact"}),
+        ))
+        .await;
+    daemon.flush_now().await;
+    let parsed_2: Value = serde_json::from_str(&compact_2.stdout).expect("second compact reply");
+    assert_eq!(
+        parsed_2["hookSpecificOutput"]["hookEventName"],
+        "SessionStart"
+    );
+    let resumed_2 = parsed_2["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("additionalContext present on second SessionStart(compact)");
+    assert!(
+        resumed_2.contains("src/main.rs"),
+        "second compact reply should include new key path: {resumed_2}"
+    );
+
+    let files = state_files_in(&env.paths.data_dir);
+    let json_path = files
+        .iter()
+        .find(|p| p.extension().is_some_and(|ext| ext == "json"))
+        .expect("json state file written");
+    let state_json: Value =
+        serde_json::from_str(&std::fs::read_to_string(json_path).unwrap()).unwrap();
+    assert!(
+        state_json["key_paths"]
+            .as_array()
+            .is_some_and(|paths| paths.iter().any(|p| p == "src/main.rs")),
+        "on-disk JSON should include new key path: {state_json}"
+    );
+
+    let events = env.store().list_recent_events(100).unwrap();
+    let state_written_count = events
+        .iter()
+        .filter(|e| e.kind == "context_budget.state_written")
+        .count();
+    assert_eq!(
+        state_written_count, 2,
+        "expected 2 context_budget.state_written events, got {state_written_count}"
+    );
+}
