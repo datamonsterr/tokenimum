@@ -5,6 +5,11 @@ All notable changes to `tokenimum` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Codex context budget uses last model call (#74):** `latest_context_tokens` now uses the final model call's usage (`Turn::last_call_usage`) reported by the Codex rollout reader (`last_token_usage`) instead of summing all model calls in a turn, preventing multi-call `codex exec` turns from falsely crossing `threshold_tokens` while keeping turn and ledger totals unchanged.
+
 ## [0.1.5] - 2026-12-02
 
 ### Fixed

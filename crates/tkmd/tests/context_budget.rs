@@ -880,3 +880,200 @@ async fn live_toggle_mid_session() {
         "live toggle must activate context budget"
     );
 }
+
+fn write_codex_multi_call_rollout(
+    path: &std::path::Path,
+    calls: &[(u64, u64, u64, u64)],
+    prompt: &str,
+) {
+    let mut lines = Vec::new();
+    lines.push(
+        json!({
+            "timestamp": "2026-12-01T00:00:00Z",
+            "type": "session_meta",
+            "payload": {
+                "id": "sess-cb-1",
+                "cwd": "/tmp/repo",
+                "timestamp": "2026-12-01T00:00:00Z"
+            }
+        })
+        .to_string(),
+    );
+    lines.push(
+        json!({
+            "timestamp": "2026-12-01T00:00:01Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "task_started",
+                "turn_id": "turn-0"
+            }
+        })
+        .to_string(),
+    );
+    lines.push(
+        json!({
+            "timestamp": "2026-12-01T00:00:02Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "user_message",
+                "message": prompt
+            }
+        })
+        .to_string(),
+    );
+    let mut cum_input = 0_u64;
+    let mut cum_cached = 0_u64;
+    let mut cum_write = 0_u64;
+    let mut cum_output = 0_u64;
+    for (idx, (uncached, cached, cache_write, output)) in calls.iter().enumerate() {
+        let total_input = uncached + cached + cache_write;
+        cum_input += total_input;
+        cum_cached += cached;
+        cum_write += cache_write;
+        cum_output += output;
+        lines.push(
+            json!({
+                "timestamp": format!("2026-12-01T00:00:{:02}Z", idx + 3),
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "info": {
+                        "last_token_usage": {
+                            "input_tokens": total_input,
+                            "cached_input_tokens": cached,
+                            "cache_write_input_tokens": cache_write,
+                            "output_tokens": output
+                        },
+                        "total_token_usage": {
+                            "input_tokens": cum_input,
+                            "cached_input_tokens": cum_cached,
+                            "cache_write_input_tokens": cum_write,
+                            "output_tokens": cum_output
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        );
+    }
+    lines.push(
+        json!({
+            "timestamp": "2026-12-01T00:01:00Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "task_complete",
+                "turn_id": "turn-0"
+            }
+        })
+        .to_string(),
+    );
+    std::fs::write(path, lines.join("\n") + "\n").unwrap();
+}
+
+#[tokio::test]
+async fn codex_single_turn_multiple_calls_measures_last_call_context_not_sum() {
+    use tkm_core::model::{RepoKey, Turn, Usage};
+    use tkm_hosts::codex::CodexAdapter;
+    use tkm_hosts::{HostAdapter, SessionSource};
+    use tkmd::context_budget::latest_context_tokens;
+
+    let env = Env::new();
+    std::fs::create_dir_all(env.paths.global_config.parent().unwrap()).unwrap();
+    std::fs::write(
+        &env.paths.global_config,
+        "[features]\ncontext_budget = true\n",
+    )
+    .unwrap();
+
+    // 8 model calls in a single turn: 7 calls of 19,000 input + 1 final call of 20,654 input.
+    // Cumulative turn input is 153,654 (above 100k threshold), but real context is 20,654.
+    let calls = [
+        (4_000, 15_000, 0, 200),
+        (4_000, 15_000, 0, 200),
+        (4_000, 15_000, 0, 200),
+        (4_000, 15_000, 0, 200),
+        (4_000, 15_000, 0, 200),
+        (4_000, 15_000, 0, 200),
+        (4_000, 15_000, 0, 200),
+        (3_154, 17_000, 500, 300),
+    ];
+    let rollout = env.dir.path().join("rollout.jsonl");
+    write_codex_multi_call_rollout(&rollout, &calls, "fix bug");
+
+    let session = CodexAdapter::new()
+        .read_session(&SessionSource {
+            agent_home: env.dir.path().to_path_buf(),
+            path: rollout.clone(),
+            session_id: "sess-cb-1".into(),
+            repo_key: RepoKey("repo".into()),
+            cwd: repo_dir(&env),
+        })
+        .unwrap();
+    assert_eq!(latest_context_tokens(&session.turns), Some(20_654));
+    let expected_turn_total = Usage {
+        input: 31_154,
+        output: 1_700,
+        cache_read: 122_000,
+        cache_write: 500,
+    };
+    assert_eq!(session.turns[0].usage, expected_turn_total);
+    assert_eq!(session.usage, expected_turn_total);
+
+    // Fallback: turns without per-call usage still use aggregate turn.usage.
+    let fallback_turn = Turn {
+        usage: Usage {
+            input: 60_000,
+            output: 100,
+            cache_read: 30_000,
+            cache_write: 5_000,
+        },
+        ..Turn::default()
+    };
+    assert_eq!(latest_context_tokens(&[fallback_turn]), Some(95_000));
+
+    let daemon = daemon_with_file_settings(&env);
+    daemon
+        .handle(codex_req(
+            &env,
+            EventKind::SessionStart,
+            "SessionStart",
+            &rollout,
+            json!({"source": "startup"}),
+        ))
+        .await;
+    daemon
+        .handle(codex_req(
+            &env,
+            EventKind::Prompt,
+            "UserPromptSubmit",
+            &rollout,
+            json!({"prompt": "fix bug", "turn_id": "turn-0"}),
+        ))
+        .await;
+    daemon
+        .handle(codex_req(
+            &env,
+            EventKind::TurnEnd,
+            "Stop",
+            &rollout,
+            json!({"turn_id": "turn-0"}),
+        ))
+        .await;
+    daemon.settle().await;
+    daemon.flush_now().await;
+
+    let steer = daemon
+        .handle(codex_req(
+            &env,
+            EventKind::Prompt,
+            "UserPromptSubmit",
+            &rollout,
+            json!({"prompt": "continue", "turn_id": "turn-1"}),
+        ))
+        .await;
+    assert_eq!(additional_context(&steer), None);
+    assert!(state_files_in(&env.paths.data_dir).is_empty());
+
+    let events = env.store().list_recent_events(100).unwrap();
+    assert!(!events.iter().any(|e| e.kind == "context_budget.crossed"));
+}

@@ -420,3 +420,76 @@ fn concatenated_zstd_frames_decode_all_records_and_share_one_cap() {
     assert_eq!(read(&path).unwrap(), read(&plain_path()).unwrap());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn last_call_usage_tracks_final_token_count_while_turn_usage_sums_all_calls() {
+    let mut records = vec![serde_json::json!({
+        "type": "event_msg",
+        "payload": { "type": "task_started", "turn_id": "turn-0" }
+    })];
+    let calls = [
+        (4_000_u64, 15_000_u64, 0_u64, 200_u64),
+        (4_000, 15_000, 0, 200),
+        (4_000, 15_000, 0, 200),
+        (4_000, 15_000, 0, 200),
+        (4_000, 15_000, 0, 200),
+        (4_000, 15_000, 0, 200),
+        (4_000, 15_000, 0, 200),
+        (3_154, 17_000, 500, 300),
+    ];
+    let mut cum_input = 0_u64;
+    let mut cum_cached = 0_u64;
+    let mut cum_write = 0_u64;
+    let mut cum_output = 0_u64;
+    for (uncached, cached, cache_write, output) in calls {
+        let total_input = uncached + cached + cache_write;
+        cum_input += total_input;
+        cum_cached += cached;
+        cum_write += cache_write;
+        cum_output += output;
+        records.push(serde_json::json!({
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "last_token_usage": {
+                        "input_tokens": total_input,
+                        "cached_input_tokens": cached,
+                        "cache_write_input_tokens": cache_write,
+                        "output_tokens": output
+                    },
+                    "total_token_usage": {
+                        "input_tokens": cum_input,
+                        "cached_input_tokens": cum_cached,
+                        "cache_write_input_tokens": cum_write,
+                        "output_tokens": cum_output
+                    }
+                }
+            }
+        }));
+    }
+    records.push(serde_json::json!({
+        "type": "event_msg",
+        "payload": { "type": "task_complete", "turn_id": "turn-0" }
+    }));
+
+    let session = read_records("last-call-usage", &records);
+    assert_eq!(session.turns.len(), 1);
+    let last = Usage {
+        input: 3_154,
+        output: 300,
+        cache_read: 17_000,
+        cache_write: 500,
+    };
+    assert_eq!(session.turns[0].last_call_usage, Some(last));
+    assert_eq!(last.context_tokens(), 20_654);
+
+    let turn_total = Usage {
+        input: 31_154,
+        output: 1_700,
+        cache_read: 122_000,
+        cache_write: 500,
+    };
+    assert_eq!(session.turns[0].usage, turn_total);
+    assert_eq!(session.usage, turn_total);
+}

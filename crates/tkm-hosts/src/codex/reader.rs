@@ -297,6 +297,7 @@ impl Reader {
         };
         let turn = self.turn();
         turn.usage = turn.usage + usage;
+        turn.last_call_usage = Some(usage);
         let model = turn.model.clone().unwrap_or_else(|| UNKNOWN_MODEL.into());
         let slot = turn.usage_by_model.entry(model).or_default();
         *slot = *slot + usage;

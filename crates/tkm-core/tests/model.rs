@@ -62,6 +62,7 @@ fn session_model_serde_round_trip_preserves_normalized_records() {
                 cache_read: 30,
                 cache_write: 40,
             },
+            ..Turn::default()
         }],
         tool_catalog: vec![
             ToolDef {

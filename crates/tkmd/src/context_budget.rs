@@ -381,12 +381,15 @@ pub fn post_compaction_message(md_path: &Path, state: Option<&ContextStateFile>)
 
 /// Extracts the latest turn's context token count (`input + cache_read + cache_write`) from a
 /// normalized session.
+///
+/// Uses the turn's last model call usage when tracked by the host reader, falling back to the
+/// turn's aggregate usage for hosts that do not report per-call usage.
 #[must_use]
 pub fn latest_context_tokens(turns: &[Turn]) -> Option<u64> {
     turns
         .iter()
         .rev()
-        .map(|turn| turn.usage.context_tokens())
+        .map(|turn| turn.last_call_usage.unwrap_or(turn.usage).context_tokens())
         .find(|tokens| *tokens > 0)
 }
 
