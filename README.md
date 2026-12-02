@@ -94,7 +94,7 @@ To install a specific tag (including prereleases such as `v0.0.0`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/datamonsterr/tokenimum/main/install.sh |
-  bash -s -- --version v0.1.2
+  bash -s -- --version v0.1.3
 ```
 
 ### Windows (WSL2)
