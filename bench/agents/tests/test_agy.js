@@ -187,3 +187,22 @@ test('estimateWall simulates rounds where each round lasts as long as its slowes
   assert.equal(w.wall_min, 80);
   assert.equal(w.serial_min, 160);
 });
+
+// ── hook shim (agy payloads carry hookEventName; tkm-hook 0.1.3 reads hook_event_name) ──
+test('hook shim copies hookEventName to hook_event_name and keeps everything else', () => {
+  const { addEventName } = require(path.join(B, 'agy-hook-shim.js'));
+  const out = JSON.parse(addEventName(JSON.stringify({ hookEventName: 'PreInvocation', conversationId: 'c', invocationNum: 0 })));
+  assert.equal(out.hook_event_name, 'PreInvocation');
+  assert.equal(out.conversationId, 'c');
+  assert.equal(addEventName('not json'), 'not json');
+  const keep = JSON.parse(addEventName(JSON.stringify({ hookEventName: 'Stop', hook_event_name: 'Custom' })));
+  assert.equal(keep.hook_event_name, 'Custom');
+});
+
+test('rewriteHooks points every tokenimum hook command at the shim and the release tkm-hook', () => {
+  const cfg = { tokenimum: { Stop: [{ type: 'command', command: 'tkm-hook --host agy --event turn_end', timeout: 1 }] }, other: { Stop: [{ command: 'keep-me' }] } };
+  const out = A.rewriteHooks(cfg, { node: '/n/node', shim: '/s/agy-hook-shim.js', tkmHook: '/b/tkm-hook' });
+  assert.equal(out.tokenimum.Stop[0].command, '/n/node /s/agy-hook-shim.js /b/tkm-hook --host agy --event turn_end');
+  assert.equal(out.tokenimum.Stop[0].timeout, 1);
+  assert.equal(out.other.Stop[0].command, 'keep-me');
+});
