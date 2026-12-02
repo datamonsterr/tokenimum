@@ -50,7 +50,7 @@ pub use sessions::{
 };
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
 
@@ -108,6 +108,30 @@ impl From<rusqlite::Error> for StoreError {
             Self::Locked
         } else {
             Self::Sqlite(error)
+        }
+    }
+}
+
+const RETRY_INTERVAL: Duration = Duration::from_millis(5);
+
+fn is_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+    )
+}
+
+/// Retry `op` while SQLite reports BUSY or LOCKED, until `deadline`.
+fn retry_busy<T>(
+    deadline: Instant,
+    mut op: impl FnMut() -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    loop {
+        match op() {
+            Err(error) if is_busy(&error) && Instant::now() < deadline => {
+                std::thread::sleep(RETRY_INTERVAL);
+            }
+            other => return other,
         }
     }
 }
@@ -202,14 +226,21 @@ impl Store {
             .into());
         }
         conn.busy_timeout(timeout)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        // SQLite never invokes the busy handler for some lock conflicts (WAL
+        // switch and WAL-index recovery on a fresh database report
+        // SQLITE_BUSY at once), so `busy_timeout` alone is not enough. Retry
+        // those steps ourselves until the caller's timeout has elapsed.
+        // https://www.sqlite.org/c3ref/busy_handler.html
+        let deadline = Instant::now() + timeout;
+        retry_busy(deadline, || conn.pragma_update(None, "journal_mode", "WAL"))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         // The common path does not contend with writers. Recheck under an
         // immediate transaction only if a migration appears necessary.
         loop {
-            let observed: i64 = conn
-                .pragma_query_value(None, "user_version", |row| row.get(0))
-                .map_err(migration_error)?;
+            let observed: i64 = retry_busy(deadline, || {
+                conn.pragma_query_value(None, "user_version", |row| row.get(0))
+            })
+            .map_err(migration_error)?;
             if observed > SCHEMA_VERSION {
                 return Err(StoreError::NewerSchema {
                     found: observed,
@@ -219,9 +250,15 @@ impl Store {
             if observed == SCHEMA_VERSION {
                 break;
             }
-            let tx = conn
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(migration_error)?;
+            let tx = loop {
+                match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
+                    Ok(tx) => break tx,
+                    Err(error) if is_busy(&error) && Instant::now() < deadline => {
+                        std::thread::sleep(RETRY_INTERVAL);
+                    }
+                    Err(error) => return Err(migration_error(error)),
+                }
+            };
             let found: i64 = tx
                 .pragma_query_value(None, "user_version", |row| row.get(0))
                 .map_err(migration_error)?;
