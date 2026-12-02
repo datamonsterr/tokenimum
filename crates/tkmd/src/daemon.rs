@@ -921,17 +921,32 @@ impl Daemon {
                     session.context_budget.record_path(Path::new(&path));
                 }
             }
-            let cmd_label = if call.args_digest.is_empty() {
-                call.tool.clone()
-            } else if crate::context_budget::is_codex_shell_tool(&call.tool) {
-                call.args_digest.clone()
+            let exec_outcomes = if host == Host::Codex {
+                crate::context_budget::extract_codex_exec_outcomes_from_payload(&request.payload)
             } else {
-                format!("{}: {}", call.tool, call.args_digest)
+                Vec::new()
             };
-            if call.is_error {
-                session.context_budget.record_failing_call(&cmd_label);
+            if exec_outcomes.is_empty() {
+                let cmd_label = if call.args_digest.is_empty() {
+                    call.tool.clone()
+                } else if crate::context_budget::is_codex_shell_tool(&call.tool) {
+                    call.args_digest.clone()
+                } else {
+                    format!("{}: {}", call.tool, call.args_digest)
+                };
+                if call.is_error {
+                    session.context_budget.record_failing_call(&cmd_label);
+                } else {
+                    session.context_budget.clear_failing_call(&cmd_label);
+                }
             } else {
-                session.context_budget.clear_failing_call(&cmd_label);
+                for (cmd, exit_code) in exec_outcomes {
+                    if exit_code != 0 {
+                        session.context_budget.record_failing_call(&cmd);
+                    } else {
+                        session.context_budget.clear_failing_call(&cmd);
+                    }
+                }
             }
             self.record_hook_seen(
                 session,

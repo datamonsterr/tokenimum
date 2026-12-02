@@ -1122,6 +1122,117 @@ pub fn extract_codex_edited_paths_from_payload(payload: &Value, cwd: Option<&Pat
     extract_codex_edited_paths(tool_name, tool_input, cwd)
 }
 
+fn is_codex_exec_tool(tool: &str) -> bool {
+    matches!(tool, "exec" | "functions.exec")
+}
+
+fn collect_exit_codes_from_text(text: &str, out: &mut Vec<i32>) {
+    let mut idx = 0;
+    while let Some(rel) = text[idx..].find('{') {
+        let start = idx + rel;
+        let mut stream = serde_json::Deserializer::from_str(&text[start..]).into_iter::<Value>();
+        if let Some(Ok(value)) = stream.next() {
+            if let Value::Object(obj) = value
+                && let Some(code) = obj
+                    .get("exit_code")
+                    .and_then(Value::as_i64)
+                    .and_then(|c| i32::try_from(c).ok())
+            {
+                out.push(code);
+            }
+            idx = start + stream.byte_offset().max(1);
+        } else {
+            idx = start + 1;
+        }
+    }
+}
+
+fn collect_exit_codes_from_value(value: &Value, out: &mut Vec<i32>) {
+    match value {
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.starts_with('[')
+                && let Ok(parsed @ Value::Array(_)) = serde_json::from_str::<Value>(trimmed)
+            {
+                collect_exit_codes_from_value(&parsed, out);
+                return;
+            }
+            collect_exit_codes_from_text(text, out);
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_exit_codes_from_value(item, out);
+            }
+        }
+        Value::Object(obj) => {
+            if let Some(code) = obj
+                .get("exit_code")
+                .and_then(Value::as_i64)
+                .and_then(|c| i32::try_from(c).ok())
+            {
+                out.push(code);
+            } else if let Some(text) = obj.get("text").and_then(Value::as_str) {
+                collect_exit_codes_from_text(text, out);
+            } else if let Some(inner) = obj.get("content").or_else(|| obj.get("output")) {
+                collect_exit_codes_from_value(inner, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Extracts `(cmd, exit_code)` pairs from a Codex `exec` JS orchestration tool call.
+///
+/// Parses nested `exec_command` JSON result objects in `tool_response` (handling both string
+/// and `input_text` array forms) and pairs each `exit_code` by order with `cmd` strings
+/// extracted from `tool_input`. Falls back to the full input text when counts differ.
+#[must_use]
+pub fn extract_codex_exec_outcomes(
+    tool_name: &str,
+    tool_input: &Value,
+    tool_response: &Value,
+) -> Vec<(String, i32)> {
+    if !is_codex_exec_tool(tool_name) {
+        return Vec::new();
+    }
+    let Some(raw_input) = tool_input
+        .as_str()
+        .or_else(|| tool_input.get("command").and_then(Value::as_str))
+        .or_else(|| tool_input.get("cmd").and_then(Value::as_str))
+        .or_else(|| tool_input.get("input").and_then(Value::as_str))
+        .or_else(|| tool_input.get("code").and_then(Value::as_str))
+    else {
+        return Vec::new();
+    };
+
+    let mut exit_codes = Vec::new();
+    collect_exit_codes_from_value(tool_response, &mut exit_codes);
+    if exit_codes.is_empty() {
+        return Vec::new();
+    }
+
+    let (_, commands) = extract_exec_wrapper_inputs(raw_input);
+    if commands.len() == exit_codes.len() {
+        commands.into_iter().zip(exit_codes).collect()
+    } else {
+        exit_codes
+            .into_iter()
+            .map(|code| (raw_input.to_owned(), code))
+            .collect()
+    }
+}
+
+/// Extracts `(cmd, exit_code)` pairs from a Codex `PostToolUse` hook payload for `exec` calls.
+#[must_use]
+pub fn extract_codex_exec_outcomes_from_payload(payload: &Value) -> Vec<(String, i32)> {
+    let Some(tool_name) = payload.get("tool_name").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    let tool_input = payload.get("tool_input").unwrap_or(&Value::Null);
+    let tool_response = payload.get("tool_response").unwrap_or(&Value::Null);
+    extract_codex_exec_outcomes(tool_name, tool_input, tool_response)
+}
+
 fn extract_text_parts(content: Option<&Value>) -> String {
     let Some(parts) = content.and_then(Value::as_array) else {
         return String::new();
@@ -1345,5 +1456,145 @@ mod tests {
                 .key_paths
                 .contains(&format!("src/f{}.rs", MAX_KEY_PATHS + 4))
         );
+    }
+
+    #[test]
+    fn codex_exec_nested_failing_call_from_array_and_string_responses() {
+        let input = Value::String(
+            "text(await tools.exec_command({cmd:\"pytest -q tests/test_downstream_regressions.py\"}))"
+                .to_owned(),
+        );
+        let array_response = json!([
+            {
+                "type": "input_text",
+                "text": "Script completed\nWall time 0.7 seconds\nOutput:\n"
+            },
+            {
+                "type": "input_text",
+                "text": "{\"chunk_id\":\"fef0f0\",\"wall_time_seconds\":0.50,\"exit_code\":1,\"original_token_count\":1693,\"output\":\"FFFFFFFFFFFF   [100%]\\n=== FAILURES ===...\"}"
+            }
+        ]);
+        let outcomes = extract_codex_exec_outcomes("exec", &input, &array_response);
+        assert_eq!(
+            outcomes,
+            vec![(
+                "pytest -q tests/test_downstream_regressions.py".to_owned(),
+                1
+            )]
+        );
+
+        let string_response = Value::String(array_response.to_string());
+        assert_eq!(
+            extract_codex_exec_outcomes("exec", &input, &string_response),
+            outcomes
+        );
+
+        let mut tracker = ContextBudgetTracker::default();
+        for (cmd, code) in outcomes {
+            if code != 0 {
+                tracker.record_failing_call(&cmd);
+            } else {
+                tracker.clear_failing_call(&cmd);
+            }
+        }
+        assert_eq!(
+            tracker.failing_calls,
+            vec!["pytest -q tests/test_downstream_regressions.py"]
+        );
+    }
+
+    #[test]
+    fn codex_exec_later_zero_exit_clears_failing_call() {
+        let input = json!(
+            "text(await tools.exec_command({cmd:\"pytest -q tests/test_downstream_regressions.py\"}))"
+        );
+        let fail_resp = json!([
+            {"type": "input_text", "text": "Script completed\nWall time 0.7 seconds\nOutput:\n"},
+            {"type": "input_text", "text": "{\"chunk_id\":\"fef0f0\",\"exit_code\":1,\"output\":\"fail\"}"}
+        ]);
+        let pass_resp = json!([
+            {"type": "input_text", "text": "Script completed\nWall time 0.3 seconds\nOutput:\n"},
+            {"type": "input_text", "text": "{\"chunk_id\":\"fef0f1\",\"exit_code\":0,\"output\":\"ok\"}"}
+        ]);
+
+        let mut tracker = ContextBudgetTracker::default();
+        for (cmd, code) in extract_codex_exec_outcomes("exec", &input, &fail_resp) {
+            if code != 0 {
+                tracker.record_failing_call(&cmd);
+            } else {
+                tracker.clear_failing_call(&cmd);
+            }
+        }
+        assert_eq!(
+            tracker.failing_calls,
+            vec!["pytest -q tests/test_downstream_regressions.py"]
+        );
+
+        for (cmd, code) in extract_codex_exec_outcomes("exec", &input, &pass_resp) {
+            if code != 0 {
+                tracker.record_failing_call(&cmd);
+            } else {
+                tracker.clear_failing_call(&cmd);
+            }
+        }
+        assert!(tracker.failing_calls.is_empty(), "{:?}", tracker.failing_calls);
+    }
+
+    #[test]
+    fn codex_exec_multi_command_script_with_mixed_exit_codes() {
+        let input = json!(
+            "text(await tools.exec_command({cmd:\"cargo fmt --check\"}));\ntext(await tools.exec_command({cmd:\"cargo test -p tkmd\"}));"
+        );
+        let response = json!([
+            {"type": "input_text", "text": "Script completed\nWall time 1.2 seconds\nOutput:\n"},
+            {"type": "input_text", "text": "{\"chunk_id\":\"a1\",\"exit_code\":0,\"output\":\"\"}"},
+            {"type": "input_text", "text": "{\"chunk_id\":\"a2\",\"exit_code\":101,\"output\":\"test failed\"}"}
+        ]);
+        let outcomes = extract_codex_exec_outcomes("exec", &input, &response);
+        assert_eq!(
+            outcomes,
+            vec![
+                ("cargo fmt --check".to_owned(), 0),
+                ("cargo test -p tkmd".to_owned(), 101),
+            ]
+        );
+
+        let mut tracker = ContextBudgetTracker::default();
+        tracker.record_failing_call("cargo fmt --check");
+        for (cmd, code) in outcomes {
+            if code != 0 {
+                tracker.record_failing_call(&cmd);
+            } else {
+                tracker.clear_failing_call(&cmd);
+            }
+        }
+        assert_eq!(tracker.failing_calls, vec!["cargo test -p tkmd"]);
+
+        // Count mismatch falls back to the whole input script text.
+        let mismatch_response = json!([
+            {"type": "input_text", "text": "{\"chunk_id\":\"a1\",\"exit_code\":1,\"output\":\"err\"}"}
+        ]);
+        let fallback = extract_codex_exec_outcomes("exec", &input, &mismatch_response);
+        assert_eq!(fallback, vec![(input.as_str().unwrap().to_owned(), 1)]);
+    }
+
+    #[test]
+    fn codex_exec_backtick_cmd_form() {
+        let input = json!("tools.exec_command({cmd:`sed -n '1,5p' a.py\\nrg -n foo`})");
+        let response = json!(
+            "Script completed\nWall time 0.2 seconds\nOutput:\n{\"chunk_id\":\"b1\",\"exit_code\":1,\"output\":\"rg: no match\"}"
+        );
+        let outcomes = extract_codex_exec_outcomes("exec", &input, &response);
+        assert_eq!(outcomes, vec![("sed -n '1,5p' a.py\nrg -n foo".to_owned(), 1)]);
+
+        let mut tracker = ContextBudgetTracker::default();
+        for (cmd, code) in outcomes {
+            if code != 0 {
+                tracker.record_failing_call(&cmd);
+            } else {
+                tracker.clear_failing_call(&cmd);
+            }
+        }
+        assert_eq!(tracker.failing_calls, vec!["sed -n '1,5p' a.py rg -n foo"]);
     }
 }

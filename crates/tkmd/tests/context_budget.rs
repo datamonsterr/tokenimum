@@ -1606,3 +1606,79 @@ async fn codex_later_success_clears_failing_call_open_task_and_shell_edits_add_k
         "later success should clear open task: {resumed}"
     );
 }
+
+#[tokio::test]
+async fn codex_exec_nested_failing_call_surfaces_in_open_tasks_after_compaction() {
+    let env = Env::new();
+    std::fs::create_dir_all(env.paths.global_config.parent().unwrap()).unwrap();
+    std::fs::write(
+        &env.paths.global_config,
+        "[features]\ncontext_budget = true\n\n[context_budget]\nthreshold_tokens = 35000\n",
+    )
+    .unwrap();
+
+    let rollout = env.dir.path().join("rollout.jsonl");
+    let daemon = daemon_with_file_settings(&env);
+
+    daemon
+        .handle(codex_req(
+            &env,
+            EventKind::SessionStart,
+            "SessionStart",
+            &rollout,
+            json!({"source": "startup"}),
+        ))
+        .await;
+    daemon
+        .handle(codex_req(
+            &env,
+            EventKind::Prompt,
+            "UserPromptSubmit",
+            &rollout,
+            json!({"prompt": "fix downstream regression tests", "turn_id": "t1"}),
+        ))
+        .await;
+    daemon
+        .handle(codex_req(
+            &env,
+            EventKind::ToolDone,
+            "PostToolUse",
+            &rollout,
+            json!({
+                "turn_id": "t1",
+                "tool_name": "exec",
+                "tool_use_id": "call_exec_fail",
+                "tool_input": "text(await tools.exec_command({cmd:\"pytest -q tests/test_downstream_regressions.py\"}))",
+                "tool_response": [
+                    {
+                        "type": "input_text",
+                        "text": "Script completed\nWall time 0.7 seconds\nOutput:\n"
+                    },
+                    {
+                        "type": "input_text",
+                        "text": "{\"chunk_id\":\"fef0f0\",\"wall_time_seconds\":0.50,\"exit_code\":1,\"original_token_count\":1693,\"output\":\"FFFFFFFFFFFF   [100%]\\n=== FAILURES ===...\"}"
+                    }
+                ]
+            }),
+        ))
+        .await;
+
+    let compact_reply = daemon
+        .handle(codex_req(
+            &env,
+            EventKind::SessionStart,
+            "SessionStart",
+            &rollout,
+            json!({"source": "compact"}),
+        ))
+        .await;
+    let parsed: Value = serde_json::from_str(&compact_reply.stdout).expect("codex json reply");
+    let resumed = parsed["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("additionalContext present on SessionStart(compact)");
+
+    assert!(
+        resumed.contains("Open tasks: Resolve failing call: pytest -q tests/test_downstream_regressions.py"),
+        "{resumed}"
+    );
+}
