@@ -478,3 +478,65 @@ fn malformed_and_fault_injection() {
 fn req_no_no_event_helper(req: &Request) -> Request {
     req.clone()
 }
+
+/// agy 1.5.21 names the event `hookEventName` (camelCase) in the stdin payload and no
+/// `--host-event` flag is installed, so the adapter must read it from the payload.
+#[test]
+fn agy_1_5_camel_case_event_name_maps_without_host_event() {
+    let adapter = AgyAdapter::new();
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/agy/hooks-1.5");
+    let load = |name: &str| -> Value {
+        serde_json::from_slice(&fs::read(dir.join(name)).unwrap()).unwrap()
+    };
+    let sid = "14db3cb3-737b-4e2a-a95e-a086d0124d54";
+
+    let mapped = adapter
+        .map_event(&request(load("SessionStart.json"), None))
+        .unwrap()
+        .unwrap();
+    assert_eq!(mapped.kind, EventKind::SessionStart);
+    assert_eq!(mapped.session_id, sid);
+    assert_eq!(mapped.cwd, Some(PathBuf::from("/home/user/project")));
+
+    let mapped = adapter
+        .map_event(&request(load("PreInvocation.json"), None))
+        .unwrap()
+        .unwrap();
+    assert_eq!(mapped.kind, EventKind::Prompt);
+    assert!(mapped.prompt.is_some());
+
+    let mapped = adapter
+        .map_event(&request(load("PostToolUse.json"), None))
+        .unwrap()
+        .unwrap();
+    assert_eq!(mapped.kind, EventKind::ToolDone);
+    let call = mapped.call.unwrap();
+    assert_eq!(call.tool, "run_command");
+    assert_eq!(call.args_digest, "echo hello");
+
+    let mapped = adapter
+        .map_event(&request(load("Stop.json"), None))
+        .unwrap()
+        .unwrap();
+    assert_eq!(mapped.kind, EventKind::TurnEnd);
+    assert_eq!(mapped.stopped_by, Some(StopReason::OwnStop));
+
+    // snake_case spelling and unknown fields are still accepted; explicit host_event wins.
+    let snake = json!({"conversationId": "c", "hook_event_name": "SessionStart", "extra": 1});
+    assert!(adapter.map_event(&request(snake, None)).unwrap().is_some());
+    let both = json!({"conversationId": "c", "hookEventName": "Stop"});
+    let mapped = adapter
+        .map_event(&request(both, Some("SessionStart")))
+        .unwrap()
+        .unwrap();
+    assert_eq!(mapped.kind, EventKind::SessionStart);
+
+    // Reply shape is unchanged for the camelCase payload.
+    let mut req = request(load("SessionStart.json"), None);
+    req.event = EventKind::SessionStart;
+    let out = adapter.render_reply(&req, &ReplyAction::Inject { text: "hi".into() });
+    assert_eq!(
+        out,
+        r#"{"injectSteps":[{"systemMessage":{"systemMessage":"hi"}}]}"#
+    );
+}

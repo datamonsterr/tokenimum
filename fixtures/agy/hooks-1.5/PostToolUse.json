@@ -1,0 +1,21 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/14db3cb3-737b-4e2a-a95e-a086d0124d54",
+  "conversationId": "14db3cb3-737b-4e2a-a95e-a086d0124d54",
+  "cwd": "/home/user/project",
+  "error": "",
+  "hookEventName": "PostToolUse",
+  "lastUserInput": "run it",
+  "modelName": "gemini-3.8-flash-high",
+  "stepIdx": 3,
+  "toolCall": {
+    "id": "call-1",
+    "name": "run_command",
+    "args": {
+      "CommandLine": "echo hello"
+    }
+  },
+  "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/14db3cb3-737b-4e2a-a95e-a086d0124d54/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/home/user/project"
+  ]
+}

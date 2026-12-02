@@ -181,3 +181,30 @@ fn test_bounded_connect_immediate_error_returns_down() {
     });
     assert!(matches!(outcome, ConnectResult::DaemonDown));
 }
+
+#[test]
+fn test_build_request_agy_camel_case_event_name() {
+    let payload = serde_json::json!({"hookEventName": "PostToolUse", "cwd": "/w"});
+    let req = build_request(
+        Host::Agy,
+        EventKind::ToolDone,
+        payload,
+        BTreeMap::new(),
+        None,
+    );
+    assert_eq!(req.host_event.as_deref(), Some("PostToolUse"));
+
+    // snake_case still wins; other hosts do not read the camelCase key.
+    let both = serde_json::json!({"hook_event_name": "Stop", "hookEventName": "Other"});
+    let req = build_request(Host::Agy, EventKind::TurnEnd, both, BTreeMap::new(), None);
+    assert_eq!(req.host_event.as_deref(), Some("Stop"));
+    let other = serde_json::json!({"hookEventName": "PostToolUse"});
+    let req = build_request(
+        Host::Claude,
+        EventKind::ToolDone,
+        other,
+        BTreeMap::new(),
+        None,
+    );
+    assert_eq!(req.host_event, None);
+}
