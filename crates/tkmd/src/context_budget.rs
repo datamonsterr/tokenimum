@@ -389,11 +389,7 @@ pub fn latest_context_tokens(turns: &[Turn]) -> Option<u64> {
     turns
         .iter()
         .rev()
-        .map(|turn| {
-            turn.last_call_usage
-                .unwrap_or(turn.usage)
-                .context_tokens()
-        })
+        .map(|turn| turn.last_call_usage.unwrap_or(turn.usage).context_tokens())
         .find(|tokens| *tokens > 0)
 }
 
