@@ -10,8 +10,14 @@ use super::patch;
 use crate::AdapterError;
 use crate::digest::{args_digest, output_digest};
 
-const SHELL_TOOL: &str = "Bash";
 const PATCH_TOOL: &str = "apply_patch";
+
+fn is_shell_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "Bash" | "bash" | "exec" | "exec_command" | "shell" | "shell_command"
+    )
+}
 
 fn invalid(message: &str) -> AdapterError {
     AdapterError::InvalidPayload {
@@ -92,7 +98,7 @@ fn build_call(payload: &Map<String, Value>, cwd: Option<&Path>) -> Result<Call, 
     let tool = string_field(payload, "tool_name").ok_or_else(|| invalid("missing tool_name"))?;
     let input = payload.get("tool_input").unwrap_or(&Value::Null);
     let response = parsed_response(payload.get("tool_response").unwrap_or(&Value::Null));
-    let shell = tool == SHELL_TOOL;
+    let shell = is_shell_tool(&tool);
 
     let exit_code = if shell {
         response
@@ -105,8 +111,10 @@ fn build_call(payload: &Map<String, Value>, cwd: Option<&Path>) -> Result<Call, 
     let reported_error = !shell && response.get("isError").and_then(Value::as_bool) == Some(true);
     let changes = if tool == PATCH_TOOL {
         input
-            .get("command")
-            .and_then(Value::as_str)
+            .as_str()
+            .or_else(|| input.get("command").and_then(Value::as_str))
+            .or_else(|| input.get("patch").and_then(Value::as_str))
+            .or_else(|| input.get("input").and_then(Value::as_str))
             .map_or_else(Vec::new, |text| patch::from_text(text, cwd))
     } else {
         Vec::new()

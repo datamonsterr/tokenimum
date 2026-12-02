@@ -1,13 +1,14 @@
 //! Per-session context budget tracking, state-file snapshots, steering, and post-compaction
 //! re-injection (#41).
 
-use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tkm_core::facts::render;
+use tkm_core::loopguard::shell_edits::shell_edit_paths;
 use tkm_core::model::{HookEvent, RepoKey, Timestamp, Turn};
 use tkm_decide::redact::{RedactContext, Redactor};
 use tkm_hosts::SessionSource;
@@ -23,7 +24,13 @@ use crate::state::Tag;
 
 const MAX_RECENT_PROMPTS: usize = 8;
 const MAX_RECENT_DECISIONS: usize = 8;
+const MAX_DECISION_CHARS: usize = 200;
 const MAX_KEY_PATHS: usize = 32;
+const MAX_FAILING_CALLS: usize = 8;
+const MAX_CMD_CHARS: usize = 160;
+const MAX_GOAL_INJECT_CHARS: usize = 800;
+const MAX_POST_COMPACTION_CHARS: usize = 4000;
+const MAX_ROLLOUT_ENRICH_BYTES: usize = 64 * 1024 * 1024;
 
 /// Outcome of updating a session's context token counter against its budget threshold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,10 +60,10 @@ pub struct ContextBudgetTracker {
     pub recent_prompts: Vec<String>,
     /// Recent decisions / redirects / judge notes (oldest first, capped).
     pub recent_decisions: Vec<String>,
-    /// Repository-relative paths touched in this session.
-    pub key_paths: BTreeSet<String>,
-    /// Most recent failing tool summary, if any.
-    pub last_error_call: Option<String>,
+    /// Repository-relative paths touched in this session (oldest first, capped).
+    pub key_paths: Vec<String>,
+    /// Unresolved failing tool commands (oldest first, capped).
+    pub failing_calls: Vec<String>,
     /// Superorchestrator run ID when launched by superorchestrator.
     pub orchestrator_run_id: Option<String>,
 }
@@ -71,8 +78,8 @@ impl Default for ContextBudgetTracker {
             last_state_path: None,
             recent_prompts: Vec::new(),
             recent_decisions: Vec::new(),
-            key_paths: BTreeSet::new(),
-            last_error_call: None,
+            key_paths: Vec::new(),
+            failing_calls: Vec::new(),
             orchestrator_run_id: None,
         }
     }
@@ -121,28 +128,58 @@ impl ContextBudgetTracker {
             .push(trimmed.chars().take(400).collect());
     }
 
-    /// Records a decision or redirect summary for state-file summaries.
+    /// Records a decision or progress statement for state-file summaries.
     pub fn record_decision(&mut self, note: &str) {
-        let trimmed = note.trim();
-        if trimmed.is_empty() {
+        let collapsed = collapse_whitespace(note);
+        if collapsed.is_empty() {
+            return;
+        }
+        let truncated = truncate_smart(&collapsed, MAX_DECISION_CHARS);
+        if self.recent_decisions.iter().any(|existing| existing == &truncated) {
             return;
         }
         if self.recent_decisions.len() >= MAX_RECENT_DECISIONS {
             self.recent_decisions.remove(0);
         }
-        self.recent_decisions
-            .push(trimmed.chars().take(300).collect());
+        self.recent_decisions.push(truncated);
     }
 
-    /// Records a touched path from a tool call.
+    /// Records a touched path from a tool call, keeping the most recent `MAX_KEY_PATHS`.
     pub fn record_path(&mut self, path: &Path) {
-        if self.key_paths.len() >= MAX_KEY_PATHS {
+        let text = path.to_string_lossy();
+        if text.is_empty() {
             return;
         }
-        let text = path.to_string_lossy();
-        if !text.is_empty() {
-            self.key_paths.insert(text.into_owned());
+        let owned = text.into_owned();
+        if let Some(pos) = self.key_paths.iter().position(|p| p == &owned) {
+            self.key_paths.remove(pos);
+        } else if self.key_paths.len() >= MAX_KEY_PATHS {
+            self.key_paths.remove(0);
         }
+        self.key_paths.push(owned);
+    }
+
+    /// Records a failing command/call to surface in `open_tasks`.
+    pub fn record_failing_call(&mut self, cmd: &str) {
+        let normalized = truncate_smart(&collapse_whitespace(cmd), MAX_CMD_CHARS);
+        if normalized.is_empty() {
+            return;
+        }
+        if let Some(pos) = self.failing_calls.iter().position(|c| c == &normalized) {
+            self.failing_calls.remove(pos);
+        } else if self.failing_calls.len() >= MAX_FAILING_CALLS {
+            self.failing_calls.remove(0);
+        }
+        self.failing_calls.push(normalized);
+    }
+
+    /// Clears a previously failing command/call when it later succeeds.
+    pub fn clear_failing_call(&mut self, cmd: &str) {
+        let normalized = truncate_smart(&collapse_whitespace(cmd), MAX_CMD_CHARS);
+        if normalized.is_empty() {
+            return;
+        }
+        self.failing_calls.retain(|c| c != &normalized);
     }
 }
 
@@ -358,16 +395,50 @@ Update {} (and {}) with current goal, decisions, open tasks, and key paths, then
     }
 }
 
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Truncates `text` to at most `max_chars` Unicode scalar values, preferring a word boundary
+/// so words are not cut mid-word.
+#[must_use]
+pub fn truncate_smart(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_owned();
+    }
+    if max_chars <= 3 {
+        return text.chars().take(max_chars).collect();
+    }
+    let limit = max_chars - 3;
+    let prefix: String = text.chars().take(limit).collect();
+    let cut = prefix
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map(|(idx, _)| idx)
+        .filter(|&idx| idx >= prefix.len() / 2);
+    let body = match cut {
+        Some(idx) => prefix[..idx].trim_end(),
+        None => prefix.trim_end(),
+    };
+    format!("{body}...")
+}
+
 /// Builds the post-compaction re-injection message with the state file path and a short summary.
 #[must_use]
 pub fn post_compaction_message(md_path: &Path, state: Option<&ContextStateFile>) -> String {
     let mut out = format!(
-        "[tokenimum context budget] Session compacted. Resume from state file: {}",
+        "[tokenimum context budget] Session compacted. Resume from state file: {}\nRead the state file for full details.",
         md_path.display()
     );
     if let Some(state) = state {
         if !state.goal.is_empty() {
-            let _ = write!(out, "\nGoal: {}", state.goal);
+            let goal = truncate_smart(&collapse_whitespace(&state.goal), MAX_GOAL_INJECT_CHARS);
+            let _ = write!(out, "\nGoal: {goal}");
+        }
+        if !state.decisions.is_empty() {
+            let _ = write!(out, "\nDecisions: {}", state.decisions.join("; "));
         }
         if !state.open_tasks.is_empty() {
             let _ = write!(out, "\nOpen tasks: {}", state.open_tasks.join("; "));
@@ -376,7 +447,7 @@ pub fn post_compaction_message(md_path: &Path, state: Option<&ContextStateFile>)
             let _ = write!(out, "\nKey paths: {}", state.key_paths.join(", "));
         }
     }
-    out
+    truncate_smart(&out, MAX_POST_COMPACTION_CHARS)
 }
 
 /// Extracts the latest turn's context token count (`input + cache_read + cache_write`) from a
@@ -608,30 +679,72 @@ impl Daemon {
             env: self.env.clone(),
         });
 
-        let goal = input
-            .tracker
+        let mut tracker = input.tracker.clone();
+        if input.host == Host::Codex
+            && let Some(rollout_path) = input.log_path.clone().or_else(|| {
+                crate::fold::derived_log_path(
+                    input.host,
+                    &input.agent_home,
+                    &input.cwd,
+                    &input.session_id,
+                )
+            })
+        {
+            let cwd = input.cwd.clone();
+            let adapter = self.adapters.get(input.host);
+            let source = SessionSource {
+                agent_home: input.agent_home.clone(),
+                path: rollout_path.clone(),
+                session_id: input.session_id.clone(),
+                repo_key: input.repo.clone(),
+                cwd: input.cwd.clone(),
+            };
+            let enriched = tokio::task::spawn_blocking(move || {
+                if let Ok(session) = adapter.read_session(&source) {
+                    for turn in &session.turns {
+                        for call in &turn.calls {
+                            for edit in &call.edits {
+                                tracker.record_path(&edit.path);
+                            }
+                            if is_codex_shell_tool(&call.tool) {
+                                for raw in shell_edit_paths(&call.args_digest) {
+                                    if let Some(rel) = normalize_repo_path(&raw, Some(&cwd)) {
+                                        tracker.record_path(&rel);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                enrich_codex_tracker_from_rollout(&rollout_path, &cwd, &mut tracker);
+                tracker
+            })
+            .await;
+            if let Ok(updated) = enriched {
+                tracker = updated;
+            }
+        }
+
+        let goal = tracker
             .recent_prompts
             .first()
             .map(|p| redactor.redact(p))
             .unwrap_or_default();
-        let decisions = input
-            .tracker
+        let decisions = tracker
             .recent_decisions
             .iter()
             .map(|d| redactor.redact(d))
             .collect();
-        let mut open_tasks: Vec<String> = input
-            .tracker
+        let mut open_tasks: Vec<String> = tracker
             .recent_prompts
             .last()
-            .filter(|_| input.tracker.recent_prompts.len() > 1)
+            .filter(|_| tracker.recent_prompts.len() > 1)
             .map(|p| vec![redactor.redact(p)])
             .unwrap_or_default();
-        if let Some(err) = &input.tracker.last_error_call {
+        for err in &tracker.failing_calls {
             open_tasks.push(format!("Resolve failing call: {}", redactor.redact(err)));
         }
-        let key_paths = input
-            .tracker
+        let key_paths = tracker
             .key_paths
             .iter()
             .map(|p| redactor.redact(p))
@@ -799,5 +912,420 @@ fn state_written_event(
         created_at,
         evidence_ids: Vec::new(),
         decision_id: None,
+    }
+}
+
+pub(crate) fn is_codex_shell_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "Bash"
+            | "bash"
+            | "exec"
+            | "exec_command"
+            | "shell"
+            | "shell_command"
+            | "functions.exec"
+            | "functions.exec_command"
+    )
+}
+
+fn normalize_repo_path(raw: &str, cwd: Option<&Path>) -> Option<PathBuf> {
+    let trimmed = raw.trim().trim_matches(|c| matches!(c, '"' | '\''));
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = Path::new(trimmed);
+    let inner = match cwd.and_then(|root| path.strip_prefix(root).ok()) {
+        Some(rest) => rest,
+        None if path.is_absolute() => return None,
+        None => path,
+    };
+    let mut clean = PathBuf::new();
+    for component in inner.components() {
+        match component {
+            Component::Normal(part) => clean.push(part),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (!clean.as_os_str().is_empty()).then_some(clean)
+}
+
+fn extract_patch_file_paths(text: &str, cwd: Option<&Path>, out: &mut Vec<String>) {
+    const MARKERS: [&str; 4] = [
+        "*** Add File: ",
+        "*** Update File: ",
+        "*** Delete File: ",
+        "*** Move to: ",
+    ];
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        for marker in MARKERS {
+            if let Some(raw_path) = trimmed.strip_prefix(marker)
+                && let Some(rel) = normalize_repo_path(raw_path, cwd)
+            {
+                let s = rel.to_string_lossy().into_owned();
+                if !out.iter().any(|existing| existing == &s) {
+                    out.push(s);
+                }
+            }
+        }
+    }
+}
+
+fn read_js_string_literal(rest: &str) -> Option<(String, usize)> {
+    let mut chars = rest.char_indices();
+    let (_, quote) = chars.next()?;
+    if !matches!(quote, '"' | '\'' | '`') {
+        return None;
+    }
+    let mut out = String::new();
+    let mut escaped = false;
+    for (idx, ch) in chars {
+        if escaped {
+            match ch {
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                '\\' => out.push('\\'),
+                '"' => out.push('"'),
+                '\'' => out.push('\''),
+                '`' => out.push('`'),
+                other => {
+                    out.push('\\');
+                    out.push(other);
+                }
+            }
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == quote {
+            return Some((out, idx + ch.len_utf8()));
+        }
+        out.push(ch);
+    }
+    None
+}
+
+fn extract_exec_wrapper_inputs(script: &str) -> (Vec<String>, Vec<String>) {
+    let mut patches = Vec::new();
+    let mut commands = Vec::new();
+
+    let mut search = script;
+    while let Some(pos) = search.find("tools.apply_patch(") {
+        let after = &search[pos + "tools.apply_patch(".len()..];
+        let trimmed = after.trim_start();
+        if let Some((lit, consumed)) = read_js_string_literal(trimmed) {
+            patches.push(lit);
+            search = &trimmed[consumed..];
+        } else {
+            search = after;
+        }
+    }
+
+    let mut search = script;
+    while let Some(pos) = search.find("exec_command(") {
+        let after = &search[pos + "exec_command(".len()..];
+        if let Some(cmd_pos) = after.find("cmd:") {
+            let val = after[cmd_pos + "cmd:".len()..].trim_start();
+            if let Some((lit, consumed)) = read_js_string_literal(val) {
+                commands.push(lit);
+                search = &val[consumed..];
+                continue;
+            }
+        }
+        search = after;
+    }
+
+    (patches, commands)
+}
+
+/// Pure extractor for repository-relative file paths edited by a Codex tool call.
+///
+/// Handles `apply_patch` inputs (`*** Update File:`, `*** Add File:`, `*** Delete File:`,
+/// `*** Move to:`) as well as `Bash` / `exec` / `exec_command` shell commands that clearly edit
+/// files (`apply_patch` heredocs, `sed -i`, `> file` redirects, `tee`, and `tools.apply_patch` /
+/// `tools.exec_command` wrappers).
+#[must_use]
+pub fn extract_codex_edited_paths(
+    tool_name: &str,
+    tool_input: &Value,
+    cwd: Option<&Path>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if tool_name == "apply_patch" {
+        if let Some(text) = tool_input
+            .as_str()
+            .or_else(|| tool_input.get("command").and_then(Value::as_str))
+            .or_else(|| tool_input.get("patch").and_then(Value::as_str))
+            .or_else(|| tool_input.get("input").and_then(Value::as_str))
+        {
+            extract_patch_file_paths(text, cwd, &mut out);
+        }
+        return out;
+    }
+
+    if is_codex_shell_tool(tool_name)
+        && let Some(raw) = tool_input
+            .as_str()
+            .or_else(|| tool_input.get("command").and_then(Value::as_str))
+            .or_else(|| tool_input.get("cmd").and_then(Value::as_str))
+            .or_else(|| tool_input.get("input").and_then(Value::as_str))
+    {
+        let (patches, commands) = extract_exec_wrapper_inputs(raw);
+        if patches.is_empty() && commands.is_empty() {
+            extract_patch_file_paths(raw, cwd, &mut out);
+            for path in shell_edit_paths(raw) {
+                if let Some(rel) = normalize_repo_path(&path, cwd) {
+                    let s = rel.to_string_lossy().into_owned();
+                    if !out.iter().any(|existing| existing == &s) {
+                        out.push(s);
+                    }
+                }
+            }
+        } else {
+            for patch in patches {
+                extract_patch_file_paths(&patch, cwd, &mut out);
+            }
+            for cmd in commands {
+                extract_patch_file_paths(&cmd, cwd, &mut out);
+                for path in shell_edit_paths(&cmd) {
+                    if let Some(rel) = normalize_repo_path(&path, cwd) {
+                        let s = rel.to_string_lossy().into_owned();
+                        if !out.iter().any(|existing| existing == &s) {
+                            out.push(s);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Extracts edited paths from a Codex `PostToolUse` hook payload.
+#[must_use]
+pub fn extract_codex_edited_paths_from_payload(
+    payload: &Value,
+    cwd: Option<&Path>,
+) -> Vec<String> {
+    let Some(tool_name) = payload.get("tool_name").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    let tool_input = payload.get("tool_input").unwrap_or(&Value::Null);
+    extract_codex_edited_paths(tool_name, tool_input, cwd)
+}
+
+fn extract_text_parts(content: Option<&Value>) -> String {
+    let Some(parts) = content.and_then(Value::as_array) else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for part in parts {
+        let kind = part.get("type").and_then(Value::as_str);
+        if matches!(kind, Some("Text" | "text" | "output_text"))
+            && let Some(text) = part.get("text").and_then(Value::as_str)
+        {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push(' ');
+            }
+            out.push_str(text);
+        }
+    }
+    out
+}
+
+/// Enriches a [`ContextBudgetTracker`] from a Codex rollout `.jsonl` or `.jsonl.zst` file
+/// for events hooks may have missed (`custom_tool_call` inputs, `AgentMessage` / assistant
+/// `message` commentary, and `UserMessage` if no prompt was recorded).
+pub fn enrich_codex_tracker_from_rollout(
+    path: &Path,
+    cwd: &Path,
+    tracker: &mut ContextBudgetTracker,
+) {
+    use std::io::Read as _;
+    let Ok(file) = std::fs::File::open(path) else {
+        return;
+    };
+    let cap = u64::try_from(MAX_ROLLOUT_ENRICH_BYTES).unwrap_or(u64::MAX);
+    let mut raw = Vec::new();
+    if file.take(cap.saturating_add(1)).read_to_end(&mut raw).is_err()
+        || raw.len() > MAX_ROLLOUT_ENRICH_BYTES
+    {
+        return;
+    }
+    let bytes = if path.extension().is_some_and(|ext| ext == "zst") {
+        let Ok(decompressed) =
+            tkm_hosts::codex::reader::decompress_zstd(&raw, MAX_ROLLOUT_ENRICH_BYTES)
+        else {
+            return;
+        };
+        decompressed
+    } else {
+        raw
+    };
+
+    for line in bytes.split(|b| *b == b'\n') {
+        let line = line.trim_ascii();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(Value::Object(record)) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let Some(payload) = record.get("payload").and_then(Value::as_object) else {
+            continue;
+        };
+        match record.get("type").and_then(Value::as_str) {
+            Some("event_msg") => match payload.get("type").and_then(Value::as_str) {
+                Some("item_completed") => {
+                    let Some(item) = payload.get("item").and_then(Value::as_object) else {
+                        continue;
+                    };
+                    match item.get("type").and_then(Value::as_str) {
+                        Some("AgentMessage") => {
+                            let text = extract_text_parts(item.get("content"));
+                            tracker.record_decision(&text);
+                        }
+                        Some("UserMessage") if tracker.recent_prompts.is_empty() => {
+                            let text = extract_text_parts(item.get("content"));
+                            tracker.record_prompt(&text);
+                        }
+                        _ => {}
+                    }
+                }
+                Some("agent_message") => {
+                    if let Some(msg) = payload.get("message").and_then(Value::as_str) {
+                        tracker.record_decision(msg);
+                    }
+                }
+                _ => {}
+            },
+            Some("response_item") => match payload.get("type").and_then(Value::as_str) {
+                Some("custom_tool_call") => {
+                    if let Some(name) = payload.get("name").and_then(Value::as_str)
+                        && let Some(input) = payload.get("input")
+                    {
+                        for p in extract_codex_edited_paths(name, input, Some(cwd)) {
+                            tracker.record_path(Path::new(&p));
+                        }
+                    }
+                }
+                Some("message")
+                    if payload.get("role").and_then(Value::as_str) == Some("assistant") =>
+                {
+                    let text = extract_text_parts(payload.get("content"));
+                    tracker.record_decision(&text);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn codex_extract_edited_paths_from_apply_patch_and_exec_shell() {
+        let cwd = Path::new("/work/repo");
+        let patch = json!({
+            "command": "*** Begin Patch\n*** Update File: src/lib.rs\n@@\n-a\n+b\n*** Add File: /work/repo/src/new.rs\n+x\n*** Delete File: old.txt\n*** Add File: /etc/passwd\n+no\n*** Update File: ../escape.rs\n*** End Patch\n"
+        });
+        assert_eq!(
+            extract_codex_edited_paths("apply_patch", &patch, Some(cwd)),
+            vec!["src/lib.rs", "src/new.rs", "old.txt"]
+        );
+
+        let heredoc = json!({
+            "command": "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: crates/app/src/main.rs\n*** End Patch\nPATCH"
+        });
+        assert_eq!(
+            extract_codex_edited_paths("Bash", &heredoc, Some(cwd)),
+            vec!["crates/app/src/main.rs"]
+        );
+
+        let sed_cmd = json!({"command": "sed -i 's/foo/bar/' src/config.rs"});
+        assert_eq!(
+            extract_codex_edited_paths("exec_command", &sed_cmd, Some(cwd)),
+            vec!["src/config.rs"]
+        );
+
+        let redirect = json!({"command": "echo hi > docs/notes.txt && cargo test > /tmp/out.log 2>/dev/null"});
+        assert_eq!(
+            extract_codex_edited_paths("Bash", &redirect, Some(cwd)),
+            vec!["docs/notes.txt"]
+        );
+
+        let wrapper = Value::String(
+            "text(await tools.apply_patch(\"*** Begin Patch\\n*** Update File: /work/repo/a.rs\\n*** End Patch\"));\ntext(await tools.exec_command({cmd:\"sed -i 's/1/2/' b.rs\",max_output_tokens:1000}));\n"
+                .to_owned(),
+        );
+        assert_eq!(
+            extract_codex_edited_paths("exec", &wrapper, Some(cwd)),
+            vec!["a.rs", "b.rs"]
+        );
+
+        let readonly = json!({"command": "cargo test --workspace"});
+        assert!(extract_codex_edited_paths("Bash", &readonly, Some(cwd)).is_empty());
+    }
+
+    #[test]
+    fn post_compaction_message_caps_length_and_truncates_goal_smartly() {
+        let long_goal = "implement ".repeat(120) + "superlongfinalword";
+        let state = ContextStateFile {
+            version: 1,
+            host: Host::Codex,
+            session_id: "s1".into(),
+            repo_key: "repo".into(),
+            repo_label: "repo".into(),
+            context_tokens: 40_000,
+            threshold_tokens: 35_000,
+            goal: long_goal,
+            decisions: (0..8)
+                .map(|i| format!("Decision {i}: {}", "details ".repeat(40)))
+                .collect(),
+            open_tasks: vec!["Resolve failing call: cargo test".into()],
+            key_paths: (0..32).map(|i| format!("src/module_{i}/file_{i}.rs")).collect(),
+            verified_facts: Vec::new(),
+            updated_at_ms: 0,
+        };
+        let msg = post_compaction_message(Path::new("/tmp/state.md"), Some(&state));
+        assert!(
+            msg.chars().count() <= MAX_POST_COMPACTION_CHARS,
+            "message exceeded cap: {} chars",
+            msg.chars().count()
+        );
+        assert!(msg.contains("Read the state file for full details."), "{msg}");
+        assert!(msg.contains("Goal: "), "{msg}");
+        assert!(msg.contains("Decisions: "), "{msg}");
+        // Goal was smartly truncated on a word boundary before superlongfinalword.
+        let goal_line = msg.lines().find(|l| l.starts_with("Goal: ")).unwrap();
+        assert!(goal_line.ends_with("..."), "{goal_line}");
+        assert!(!goal_line.ends_with("implem..."), "{goal_line}");
+    }
+
+    #[test]
+    fn tracker_failing_call_cleared_on_success_and_key_paths_keep_most_recent() {
+        let mut tracker = ContextBudgetTracker::default();
+        tracker.record_failing_call("cargo test");
+        assert_eq!(tracker.failing_calls, vec!["cargo test"]);
+        tracker.clear_failing_call("cargo test");
+        assert!(tracker.failing_calls.is_empty());
+
+        for i in 0..(MAX_KEY_PATHS + 5) {
+            tracker.record_path(Path::new(&format!("src/f{i}.rs")));
+        }
+        assert_eq!(tracker.key_paths.len(), MAX_KEY_PATHS);
+        assert!(!tracker.key_paths.contains(&"src/f0.rs".to_owned()));
+        assert!(tracker.key_paths.contains(&format!("src/f{}.rs", MAX_KEY_PATHS + 4)));
     }
 }
