@@ -278,8 +278,8 @@ Two sandboxed runs on subscription/plan logins (`cache_keepalive` and `model_rou
 
 - On **agy**, `context_budget` did not lower pass rate, and token differences (−39% to +31% per task) are within run-to-run noise at `n = 3`.
 - On **Codex**, per-call context stays ~20–60k, so the 100k default is inert; lowering the limit to 35k cut total tokens by ~42% median (0.577 geo-mean) without hurting pass rate.
-- However, the Codex saving came from Codex's own compaction at `model_auto_compact_token_limit = 35000`: tokenimum's post-compaction re-injection reached the agent in 0/12 cells on `codex exec`.
-- New features stay **off by default** until Codex re-injection is investigated and fixed.
+- However, the Codex saving came from Codex's own compaction at `model_auto_compact_token_limit = 35000`; re-injection reached the agent in 0/12 cells with v0.1.6 (#77), was fixed in v0.1.7/v0.1.8, and the proof cells now re-inject on every compaction.
+- New features stay **off by default**; the 35k Codex limit stays off for real sessions.
 
 ### Decision models: Cloudflare Clef vs OpenRouter Jev
 
