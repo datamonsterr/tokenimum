@@ -1,0 +1,43 @@
+{
+  "id": "ts-remeda-funnel-pending",
+  "stack": "typescript",
+  "shape": "feature",
+  "repo_url": "https://github.com/remeda/remeda",
+  "license": "MIT",
+  "base_commit": "3dd11cc8d04e985310a214968c52e8729af8f18d",
+  "fix_commit": "d02c3bdb5e18cfa53e76f33f4ae525adce515379",
+  "fix_subject": "feat(funnel): Add `pendingData` to Return Value (#1411)",
+  "issue_url": "https://github.com/remeda/remeda/discussions/1391",
+  "history": "squash",
+  "prompt": "Feature request for `funnel` in packages/remeda: there is currently no way to look at what a funnel has accumulated so far. Please add a read-only `pendingData` property to the object returned by `funnel(...)`. It should expose the data the funnel's reducer has accumulated through `call(...)` that has not yet been passed to the callback, and be `undefined` when nothing is pending (a fresh funnel, right after a flush or an invocation, or when no `reducer` was given). Keep the types accurate (the funnel's return type needs to know the reducer's data type) and document the new member like the existing ones. Make it work and keep the existing test suite passing.",
+  "setup": [
+    "npm ci --ignore-scripts --no-audit --no-fund --workspace=packages/remeda --include-workspace-root"
+  ],
+  "git_exclude": [
+    "node_modules/",
+    "packages/*/node_modules/",
+    "coverage/"
+  ],
+  "env": {
+    "CI": "1"
+  },
+  "suite_cmd": "cd packages/remeda && npx vitest run --project runtime",
+  "hidden_cmd": "cd packages/remeda && npx vitest run --project runtime src/funnel.test.ts",
+  "hidden_files": [
+    "packages/remeda/src/funnel.test.ts"
+  ],
+  "test_globs": [
+    "packages/remeda/src/**/*.test.ts",
+    "packages/remeda/src/**/*.test-d.ts",
+    "packages/remeda/src/**/*.test-prop.ts"
+  ],
+  "leak_patterns": [
+    "d02c3bd",
+    "Add `?pendingData`? to Return Value",
+    "remeda/remeda/pull/1411",
+    "discussions/1391"
+  ],
+  "timeout_min": 30,
+  "session_kind": "short",
+  "source": "datamonsterr/tokimi (benchmarks/tasks/ts-remeda-funnel-pending)"
+}

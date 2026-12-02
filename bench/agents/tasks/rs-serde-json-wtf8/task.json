@@ -1,0 +1,47 @@
+{
+  "id": "rs-serde-json-wtf8",
+  "stack": "rust",
+  "shape": "fix",
+  "repo_url": "https://github.com/serde-rs/json",
+  "license": "MIT OR Apache-2.0",
+  "base_commit": "236cc8247d32a5cb337850d75f68265fdb4bc14e",
+  "fix_commit": "96ae60445df67f6903b53b2fcfe1d60f3bd8f778",
+  "fix_subject": "Correct WTF-8 parsing",
+  "issue_url": "https://github.com/serde-rs/json/issues/877",
+  "history": "squash",
+  "prompt": "When serde_json deserializes a JSON string into bytes (for example `serde_bytes::ByteBuf` via `serde_json::from_str`), unpaired UTF-16 surrogate escapes are supposed to come out as their WTF-8 bytes instead of an error. That works for a lone `\"\\ud83c\"`, but a lone leading surrogate that is followed by another `\\u` escape fails with the error `lone leading surrogate in hex escape`. For example `\"\\ud83c\\u0061\"` should give `[237, 160, 188, 97]`, `\"\\ud83c\\u0080\"` should give `[237, 160, 188, 194, 128]`, and `\"\\ud83c\\ud83c\\udc00\"` (a lone leading surrogate followed by a valid surrogate pair) should give `[237, 160, 188, 240, 159, 128, 128]`; a plain pair `\"\\ud83c\\udc00\"` must keep decoding to `[240, 159, 128, 128]`. Fix the parser so these decode correctly. Make it work and keep the existing test suite passing.",
+  "setup": [
+    "mkdir -p .cargo && cargo vendor vendor > .cargo/config.toml",
+    "rm -rf vendor/serde_json && printf '\\n[patch.crates-io]\\nserde_json = { path = \".\" }\\n' >> .cargo/config.toml && rm -f Cargo.lock && cargo metadata --offline --format-version 1 >/dev/null",
+    "cargo test --offline --features raw_value --lib --test test --test debug --test lexical --test map --test regression --test stream --no-run",
+    "cargo test --offline --all-features --lib --test test --test debug --test lexical --test map --test regression --test stream --no-run",
+    "cargo test --offline --features raw_value --doc"
+  ],
+  "git_exclude": [
+    "/vendor/",
+    "/.cargo/",
+    "/target/",
+    "/Cargo.lock"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "target",
+    "RUSTC_WRAPPER": ""
+  },
+  "suite_cmd": "cargo test --offline --features raw_value --lib --test test --test debug --test lexical --test map --test regression --test stream -- --skip test_byte_buf_de_lone_surrogate && cargo test --offline --features raw_value --doc && cargo test --offline --all-features --lib --test test --test debug --test lexical --test map --test regression --test stream -- --skip test_byte_buf_de_lone_surrogate",
+  "hidden_cmd": "cargo test --offline --features raw_value --test test",
+  "hidden_files": [
+    "tests/test.rs"
+  ],
+  "test_globs": [
+    "tests/**"
+  ],
+  "leak_patterns": [
+    "96ae604",
+    "Correct WTF-8 parsing",
+    "serde-rs/json/issues/877",
+    "1\\.0\\.125"
+  ],
+  "timeout_min": 30,
+  "session_kind": "short",
+  "source": "datamonsterr/tokimi (benchmarks/tasks/rs-serde-json-wtf8)"
+}

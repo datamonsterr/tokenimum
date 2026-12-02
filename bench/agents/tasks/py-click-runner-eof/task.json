@@ -1,0 +1,46 @@
+{
+  "id": "py-click-runner-eof",
+  "stack": "python",
+  "shape": "bisect",
+  "repo_url": "https://github.com/pallets/click",
+  "license": "BSD-3-Clause",
+  "base_commit": "b63239d657aab7c4e04667a62e7177f617b37230",
+  "fix_commit": "93c6966eb3a575c2b600434d1cc9f4b3aee505ac",
+  "fix_subject": "testing/CliRunner: Fix regression related to EOF introduced in 262bdf0",
+  "issue_url": "https://github.com/pallets/click/issues/2939",
+  "history": "keep:50",
+  "prompt": "Testing a click command that reads its input line by line from stdin is broken. Take a command like `@click.command() @click.argument('src', type=click.File('r'), default='-')` whose body does `for line in src: click.echo(line, nl=False)`. Under `CliRunner().invoke(cmd, input='hello\\n')` the command now ends with exit code 1 and the output finishes with `Aborted!` after the data it read, even though the same command exits normally when run for real from a shell. Chained/pipeline commands that read stdin during the test run hit the same thing. This worked in click 8.2.0 and has been broken since 8.2.1; the repository history is available. Find the cause and fix it. Make it work and keep the existing test suite passing.",
+  "tag_map": {
+    "8.2.0": "041aa81bf11f2dfeb74a3bc01c4bef4d60508da8"
+  },
+  "setup": [
+    "python3 -m venv --without-pip .venv",
+    "pip --python .venv/bin/python install -q pytest==8.3.5"
+  ],
+  "git_exclude": [
+    ".venv/",
+    ".pytest_cache/",
+    "__pycache__/"
+  ],
+  "env": {
+    "PYTHONPATH": "src",
+    "PYTHONDONTWRITEBYTECODE": "1"
+  },
+  "suite_cmd": ".venv/bin/python -m pytest -q -p no:cacheprovider --deselect tests/test_chain.py::test_pipeline",
+  "hidden_cmd": ".venv/bin/python -m pytest -q -p no:cacheprovider tests/test_chain.py",
+  "hidden_files": [
+    "tests/test_chain.py"
+  ],
+  "test_globs": [
+    "tests/**"
+  ],
+  "leak_patterns": [
+    "93c6966",
+    "Fix regression related to EOF",
+    "pallets/click/issues/2939",
+    "8\\.2\\.2"
+  ],
+  "timeout_min": 30,
+  "session_kind": "short",
+  "source": "datamonsterr/tokimi (benchmarks/tasks/py-click-runner-eof)"
+}

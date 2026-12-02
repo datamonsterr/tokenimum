@@ -1,0 +1,41 @@
+{
+  "id": "js-dayjs-updatelocale",
+  "stack": "javascript",
+  "shape": "fix",
+  "repo_url": "https://github.com/iamkun/dayjs",
+  "license": "MIT",
+  "base_commit": "9d2b6a1ec744ad5db13afd4d701f93349135dfec",
+  "fix_commit": "99691c5f3bd1371d3b763d5f9dfaed9a1945a477",
+  "fix_subject": "fix: update updateLocale plugin to merge nested object properties instead of replacing (#3012)",
+  "issue_url": "https://github.com/iamkun/dayjs/issues/1118",
+  "history": "squash",
+  "prompt": "With the `updateLocale` plugin, updating a locale with a partial nested object wipes out the rest of that object. For example `dayjs.updateLocale('en', { formats: { L: 'DD/MM/YYYY' } })` sets `L` correctly but every other entry of the locale's `formats` (`LT`, `LTS`, `LL`, ...) is gone afterwards, so formatting with those tokens breaks. Only the keys that are passed should change; nested objects such as `formats`, `relativeTime` and so on should keep their untouched keys, while arrays (for example `months`) and plain values should still be replaced as a whole. Make it work and keep the existing test suite passing.",
+  "setup": [
+    "npm ci --ignore-scripts --no-audit --no-fund"
+  ],
+  "git_exclude": [
+    "node_modules/",
+    "coverage/"
+  ],
+  "env": {
+    "CI": "1",
+    "TZ": "UTC"
+  },
+  "suite_cmd": "npx jest --coverage=false",
+  "hidden_cmd": "npx jest --coverage=false test/plugin/updateLocale.test.js",
+  "hidden_files": [
+    "test/plugin/updateLocale.test.js"
+  ],
+  "test_globs": [
+    "test/**"
+  ],
+  "leak_patterns": [
+    "99691c5",
+    "merge nested object properties",
+    "dayjs/pull/3012",
+    "dayjs/issues/1118"
+  ],
+  "timeout_min": 30,
+  "session_kind": "short",
+  "source": "datamonsterr/tokimi (benchmarks/tasks/js-dayjs-updatelocale)"
+}

@@ -1,0 +1,38 @@
+{
+  "id": "js-commander-helpgroup",
+  "stack": "javascript",
+  "shape": "fix",
+  "repo_url": "https://github.com/tj/commander.js",
+  "license": "MIT",
+  "base_commit": "3b4365777fe3df372c67226054b1021279b629cb",
+  "fix_commit": "46c6f6b12829496c1bab71ab11fe00f140d4b3ff",
+  "fix_subject": "Preserve help option groups when flags conflict (#2637)",
+  "issue_url": "",
+  "history": "squash",
+  "prompt": "In commander, a custom help option can be put into a help group with `.helpGroup('Information:')`. This works normally, but when the program also defines an option that uses the same flag as the help option, so that the help option has to drop the conflicting flag and show up with only its remaining flag, the help option silently loses its group: it is listed under the default 'Options:' heading instead of the group it was assigned to. Two cases: a program with `-h, --host <host>` plus `addHelpOption(new Option('-h, --help', 'display help').helpGroup('Information:'))`, and a program with an option `--help <topic>` where the help group was set with `optionsGroup('Information:')` before `helpOption(true)`. In both, the help output should still show the help option under 'Information:'. Make it work and keep the existing test suite passing.",
+  "setup": [
+    "npm ci --ignore-scripts --no-audit --no-fund"
+  ],
+  "git_exclude": [
+    "node_modules/"
+  ],
+  "env": {
+    "CI": "1"
+  },
+  "suite_cmd": "node --test",
+  "hidden_cmd": "node --test tests/helpGroup.test.js",
+  "hidden_files": [
+    "tests/helpGroup.test.js"
+  ],
+  "test_globs": [
+    "tests/**"
+  ],
+  "leak_patterns": [
+    "46c6f6b",
+    "Preserve help option groups",
+    "pull/2637"
+  ],
+  "timeout_min": 30,
+  "session_kind": "short",
+  "source": "datamonsterr/tokimi (benchmarks/tasks/holdout-js-commander-helpgroup)"
+}

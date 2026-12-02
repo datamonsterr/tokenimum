@@ -1,0 +1,17 @@
+{
+  "id": "toy",
+  "stack": "javascript",
+  "shape": "fix",
+  "session_kind": "short",
+  "repo_url": "https://example.invalid/toy-sum",
+  "license": "MIT",
+  "base_commit": "HEAD",
+  "fix_commit": "",
+  "prompt": "Fix the bug in src/sum.js where sum() skips the first element of the array. Keep existing tests passing.",
+  "suite_cmd": "node --test test/existing.test.js",
+  "hidden_cmd": "node --test test/hidden.test.js",
+  "hidden_files": ["test/hidden.test.js"],
+  "test_globs": ["test/**"],
+  "leak_patterns": ["example\\.invalid/toy-sum"],
+  "timeout_min": 5
+}

@@ -1,0 +1,44 @@
+{
+  "id": "py-click-show-envvar",
+  "stack": "python",
+  "shape": "fix",
+  "repo_url": "https://github.com/pallets/click",
+  "license": "BSD-3-Clause",
+  "base_commit": "bb695aaecdef95832d167fc1d508921745aa824e",
+  "fix_commit": "c53d3732b98c764932e146c007146ad402acb229",
+  "fix_subject": "Fix `show_envvar` output for a sequence or an empty `envvar`",
+  "issue_url": "",
+  "history": "squash",
+  "prompt": "`click.Option(..., show_envvar=True)` prints wrong output when `envvar` is not a single non-empty string. (1) For a required option with `envvar=['WEATHER_UNITS', 'UNITS']` (or a tuple), the missing-option error reads `Error: Missing option '--units' (env var: '['WEATHER_UNITS', 'UNITS']').` -- it should name every variable, like `Error: Missing option '--units' (env var: 'WEATHER_UNITS', 'UNITS').`; a one-element list should read `(env var: 'UNITS')`. (2) With an empty `envvar` (`[]` or `\"\"`) the error hint and the `--help` screen should look exactly the same as when no `envvar` is set at all: `--help` currently prints a dangling `[env var: ]`, and with `auto_envvar_prefix` set it should fall back to the automatic name (`[env var: WEATHER_UNITS]`) as it does when `envvar` is `None`. Fix this. Make it work and keep the existing test suite passing.",
+  "setup": [
+    "python3 -m venv --without-pip .venv",
+    "pip --python .venv/bin/python install -q pytest==9.0.2",
+    "V=$(sed -n 's/^version = \"\\(.*\\)\"/\\1/p' pyproject.toml | head -1); D=.venv/lib/python3.12/site-packages/click-$V.dist-info; mkdir -p $D && printf 'Metadata-Version: 2.1\\nName: click\\nVersion: %s\\n' \"$V\" > $D/METADATA"
+  ],
+  "git_exclude": [
+    ".venv/",
+    ".pytest_cache/",
+    "__pycache__/"
+  ],
+  "env": {
+    "PYTHONPATH": "src",
+    "PYTHONDONTWRITEBYTECODE": "1"
+  },
+  "suite_cmd": ".venv/bin/python -m pytest -q -p no:cacheprovider",
+  "hidden_cmd": ".venv/bin/python -m pytest -q -p no:cacheprovider tests/test_options.py",
+  "hidden_files": [
+    "tests/test_options.py"
+  ],
+  "test_globs": [
+    "tests/**"
+  ],
+  "leak_patterns": [
+    "c53d373",
+    "show_envvar` output for a sequence",
+    "pull/3884",
+    "click/issues/3884"
+  ],
+  "timeout_min": 30,
+  "session_kind": "short",
+  "source": "datamonsterr/tokimi (benchmarks/tasks/py-click-show-envvar)"
+}

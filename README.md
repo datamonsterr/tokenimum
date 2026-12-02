@@ -267,9 +267,18 @@ tkm dashboard
 
 ## Benchmarks
 
-### Agent benchmark: features off vs on — pending ([#43](https://github.com/datamonsterr/tokenimum/issues/43))
+### Agent benchmark: features off vs on ([#43](https://github.com/datamonsterr/tokenimum/issues/43))
 
-Results are **pending**. The harness (sandboxed Codex `gpt-6.2` runs on two accounts, arms `off` / `context_budget` / `all`, ≥3 runs per arm and task, hidden graders, leak scan, frozen task set) is in [#48](https://github.com/datamonsterr/tokenimum/pull/48) and waits for the second benchmark account. `cache_keepalive` and `model_routing` are N/A on Codex plan logins ([ADR 0054](docs/adr/0054-cache-keepalive-terms.md)). Until results are published, no saving or pass-rate claim is made for the new features.
+72 sandboxed runs on Antigravity CLI 1.5.21 (`gemini-4-hydrogen-high`, 4 subscription accounts alternated per cell). 8 frozen tasks, 3 runs per arm per task, hidden graders and a leak scan, tokenimum v0.1.4. Full report: [docs/benchmarks](docs/benchmarks/README.md).
+
+| Arm | Hidden tests pass | Valid pass (rules) | Token ratio vs `off` (geo-mean over tasks) |
+| --- | --- | --- | --- |
+| `off` | 24/24 | 24/24 | 1.000 |
+| `context_budget` | 24/24 | 23/24 (1 leak-scan false positive) | 0.934 |
+| `all` (existing features + `context_budget`) | 24/24 | 23/24 (1 leak-scan false positive) | 0.936 |
+| `cache_keepalive`, `model_routing` | N/A on subscription logins ([ADR 0054](docs/adr/0054-cache-keepalive-terms.md)) | | |
+
+Pass rate did not drop. Token differences range from −39% to +31% per task, which is within run-to-run noise at n = 3, so no saving is claimed. agy has no host compaction tokenimum can trigger, so the context budget's main lever was not exercised. Codex and Anthropic API-key runs are next. New features stay off by default.
 
 ### Decision models: Cloudflare Clef vs OpenRouter Jev
 
