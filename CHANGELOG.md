@@ -5,6 +5,16 @@ All notable changes to `tokenimum` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-02
+
+### Fixed
+- **Wrapped tokenimum hooks (#58, closes #57):** `tkm doctor`, `tkm init` and `tkm uninstall` recognise hooks that run `tkm-hook` through a wrapper (`agent-hook tokenimum --host <h> --event <e>`). `init` no longer duplicates or rewrites those entries, and a stored doctor fallback no longer stops `init` from installing hooks that are actually missing.
+- **Proxy ledger writes (#59, closes #56):** The keep-alive and routing ledger writer retries transient `database is locked` errors, reports persistent failures to `errors.log`, and drains queued writes on shutdown instead of dropping them silently.
+- **Feature descriptions (#55):** `tkm features list` describes the shipped decision provider and the context budget, routing and keep-alive features accurately.
+
+### Added
+- **Optional Clairic fact extraction (#54, closes #47, ADR 0058):** `features.fact_extraction_model` (off by default) proposes facts from redacted session evidence through Cloudflare Clairic. Candidates go through the normal fact filter.
+
 ## [0.1.0] - 2026-12-02
 
 ### Added
