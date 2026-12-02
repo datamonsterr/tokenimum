@@ -5,10 +5,13 @@ All notable changes to `tokenimum` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.7] - 2026-12-02
 
 ### Fixed
-- **Codex post-compaction state file creation and re-injection (#77, closes #77):** When a compaction `SessionStart` (`source = "compact"`) arrives with `context_budget` enabled and no state file exists yet for the session (for example during a single-turn `codex exec` run before `Stop` triggers `MeasureContext`), `tkmd` now builds and writes the state file (`md` + `json`) from the session tracker, records `context_budget.state_written`, and queues the resume summary for injection via `SessionStart` `hookSpecificOutput.additionalContext`.
+- **Codex post-compaction state file creation and re-injection (#77, #79):** When a compaction `SessionStart` (`source = "compact"`) arrives with `context_budget` enabled, `tkmd` now writes or refreshes the state file (`md` + `json`) from the session tracker after every compaction (even if no state file existed yet, e.g. during a single-turn `codex exec` run before `Stop` triggers `MeasureContext`), records `context_budget.state_written`, and queues the resume summary for re-injection via `SessionStart` `hookSpecificOutput.additionalContext`.
+
+### Changed
+- **Dependencies & geiger baseline (#79):** Replaced yanked `pin-project-lite` with `0.2.19` in `Cargo.lock` and updated `docs/geiger-baseline.json` accordingly.
 
 ## [0.1.6] - 2026-12-02
 
