@@ -1,0 +1,57 @@
+[
+  {
+    "name": "agy-1",
+    "harness": "agy",
+    "signed_in": "yes",
+    "enabled": true,
+    "cap": 1,
+    "active_runs": 0,
+    "headroom": {
+      "gemini": "ok 5h 100% wk 66%"
+    }
+  },
+  {
+    "name": "agy-2",
+    "harness": "agy",
+    "signed_in": "yes",
+    "enabled": true,
+    "cap": 1,
+    "active_runs": 1,
+    "headroom": {
+      "gemini": "ok 5h 99% wk 69%"
+    }
+  },
+  {
+    "name": "agy-3",
+    "harness": "agy",
+    "signed_in": "yes",
+    "enabled": true,
+    "cap": 1,
+    "active_runs": 1,
+    "headroom": {
+      "gemini": "ok 5h 100% wk 68%"
+    }
+  },
+  {
+    "name": "agy-4",
+    "harness": "agy",
+    "signed_in": "yes",
+    "enabled": true,
+    "cap": 1,
+    "active_runs": 0,
+    "headroom": {
+      "gemini": "ok 5h 100% wk 67%"
+    }
+  },
+  {
+    "name": "codex-worker",
+    "harness": "codex",
+    "signed_in": "yes",
+    "enabled": true,
+    "cap": 2,
+    "active_runs": 0,
+    "headroom": {
+      "default": "cooldown until 2026-12-05T18:00:01+00:00"
+    }
+  }
+]
