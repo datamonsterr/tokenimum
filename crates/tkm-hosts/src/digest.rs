@@ -16,12 +16,12 @@ pub fn truncate(text: &str, limit: usize) -> String {
 pub fn args_digest(tool: &str, input: &Value) -> String {
     let text = if matches!(
         tool,
-        "Bash" | "bash" | "shell" | "shell_command" | "exec_command"
+        "Bash" | "bash" | "exec" | "exec_command" | "shell" | "shell_command"
     ) {
         input
-            .get("command")
-            .or_else(|| input.get("cmd"))
-            .and_then(Value::as_str)
+            .as_str()
+            .or_else(|| input.get("command").and_then(Value::as_str))
+            .or_else(|| input.get("cmd").and_then(Value::as_str))
             .map(str::to_owned)
     } else {
         None

@@ -5,6 +5,11 @@ All notable changes to `tokenimum` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Codex context-budget state content:** Extract edited `key_paths` from Codex `apply_patch` and `exec`/shell `PostToolUse` calls (plus rollout `custom_tool_call`s), record assistant progress statements from rollout `AgentMessage` / `message` items and `Stop` `last_assistant_message` as `decisions`, track failing commands in `open_tasks` (`Resolve failing call: <cmd>`)—including nested `exec_command` results inside Codex `exec` JS orchestration calls—and clear them on later success, and include Goal, Decisions, Open tasks, Key paths, and a read-state-file instruction in `post_compaction_message` capped at 4000 chars with word-boundary goal truncation.
+
 ## [0.1.7] - 2026-12-02
 
 ### Fixed

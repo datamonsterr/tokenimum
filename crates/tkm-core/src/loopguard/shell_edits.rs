@@ -15,6 +15,35 @@ pub fn shell_edit_targets(command: &str) -> Vec<String> {
     normalize_targets(writes.chain(edits))
 }
 
+/// Ordered unique file paths written or edited by a shell command, preserving relative paths.
+///
+/// Unlike [`shell_edit_targets`], this keeps directory prefixes (not just basenames), allows
+/// non-source extensions in redirects, and omits unresolved `(patch)` / `(script)` placeholders.
+#[must_use]
+pub fn shell_edit_paths(command: &str) -> Vec<String> {
+    let segments = shell_segments(command);
+    let writes = segments
+        .iter()
+        .flat_map(|segment| segment.writes.iter())
+        .cloned();
+    let edits = segments.iter().flat_map(command_targets);
+    let mut paths = Vec::new();
+    for path in writes.chain(edits) {
+        if path.is_empty()
+            || path.starts_with('(')
+            || ["/tmp/", "/dev/", "/proc/"]
+                .iter()
+                .any(|prefix| path.starts_with(prefix))
+        {
+            continue;
+        }
+        if !paths.iter().any(|existing| existing == &path) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
 fn normalize_targets(paths: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut names = Vec::new();
     for path in paths {
