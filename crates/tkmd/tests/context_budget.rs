@@ -1443,9 +1443,14 @@ async fn codex_compaction_state_includes_goal_decisions_open_tasks_and_key_paths
         .as_str()
         .expect("additionalContext present on SessionStart(compact)");
 
-    assert!(resumed.contains("Goal: fix codex context state content"), "{resumed}");
     assert!(
-        resumed.contains("Decisions: Updated parser and validator; next running cargo test to check regressions."),
+        resumed.contains("Goal: fix codex context state content"),
+        "{resumed}"
+    );
+    assert!(
+        resumed.contains(
+            "Decisions: Updated parser and validator; next running cargo test to check regressions."
+        ),
         "{resumed}"
     );
     assert!(
@@ -1470,7 +1475,10 @@ async fn codex_compaction_state_includes_goal_decisions_open_tasks_and_key_paths
     assert!(
         state_json["decisions"]
             .as_array()
-            .is_some_and(|d| d.iter().any(|v| v.as_str().unwrap_or("").contains("Updated parser and validator"))),
+            .is_some_and(|d| d.iter().any(|v| v
+                .as_str()
+                .unwrap_or("")
+                .contains("Updated parser and validator"))),
         "{state_json}"
     );
     assert!(
@@ -1482,7 +1490,8 @@ async fn codex_compaction_state_includes_goal_decisions_open_tasks_and_key_paths
     assert!(
         state_json["key_paths"]
             .as_array()
-            .is_some_and(|p| p.iter().any(|v| v == "src/parser.rs") && p.iter().any(|v| v == "src/validator.rs")),
+            .is_some_and(|p| p.iter().any(|v| v == "src/parser.rs")
+                && p.iter().any(|v| v == "src/validator.rs")),
         "{state_json}"
     );
 }

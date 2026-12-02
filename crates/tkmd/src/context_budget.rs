@@ -135,7 +135,11 @@ impl ContextBudgetTracker {
             return;
         }
         let truncated = truncate_smart(&collapsed, MAX_DECISION_CHARS);
-        if self.recent_decisions.iter().any(|existing| existing == &truncated) {
+        if self
+            .recent_decisions
+            .iter()
+            .any(|existing| existing == &truncated)
+        {
             return;
         }
         if self.recent_decisions.len() >= MAX_RECENT_DECISIONS {
@@ -699,25 +703,26 @@ impl Daemon {
                 repo_key: input.repo.clone(),
                 cwd: input.cwd.clone(),
             };
+            let mut cloned = tracker.clone();
             let enriched = tokio::task::spawn_blocking(move || {
                 if let Ok(session) = adapter.read_session(&source) {
                     for turn in &session.turns {
                         for call in &turn.calls {
                             for edit in &call.edits {
-                                tracker.record_path(&edit.path);
+                                cloned.record_path(&edit.path);
                             }
                             if is_codex_shell_tool(&call.tool) {
                                 for raw in shell_edit_paths(&call.args_digest) {
                                     if let Some(rel) = normalize_repo_path(&raw, Some(&cwd)) {
-                                        tracker.record_path(&rel);
+                                        cloned.record_path(&rel);
                                     }
                                 }
                             }
                         }
                     }
                 }
-                enrich_codex_tracker_from_rollout(&rollout_path, &cwd, &mut tracker);
-                tracker
+                enrich_codex_tracker_from_rollout(&rollout_path, &cwd, &mut cloned);
+                cloned
             })
             .await;
             if let Ok(updated) = enriched {
@@ -1109,10 +1114,7 @@ pub fn extract_codex_edited_paths(
 
 /// Extracts edited paths from a Codex `PostToolUse` hook payload.
 #[must_use]
-pub fn extract_codex_edited_paths_from_payload(
-    payload: &Value,
-    cwd: Option<&Path>,
-) -> Vec<String> {
+pub fn extract_codex_edited_paths_from_payload(payload: &Value, cwd: Option<&Path>) -> Vec<String> {
     let Some(tool_name) = payload.get("tool_name").and_then(Value::as_str) else {
         return Vec::new();
     };
@@ -1153,7 +1155,10 @@ pub fn enrich_codex_tracker_from_rollout(
     };
     let cap = u64::try_from(MAX_ROLLOUT_ENRICH_BYTES).unwrap_or(u64::MAX);
     let mut raw = Vec::new();
-    if file.take(cap.saturating_add(1)).read_to_end(&mut raw).is_err()
+    if file
+        .take(cap.saturating_add(1))
+        .read_to_end(&mut raw)
+        .is_err()
         || raw.len() > MAX_ROLLOUT_ENRICH_BYTES
     {
         return;
@@ -1259,7 +1264,8 @@ mod tests {
             vec!["src/config.rs"]
         );
 
-        let redirect = json!({"command": "echo hi > docs/notes.txt && cargo test > /tmp/out.log 2>/dev/null"});
+        let redirect =
+            json!({"command": "echo hi > docs/notes.txt && cargo test > /tmp/out.log 2>/dev/null"});
         assert_eq!(
             extract_codex_edited_paths("Bash", &redirect, Some(cwd)),
             vec!["docs/notes.txt"]
@@ -1294,7 +1300,9 @@ mod tests {
                 .map(|i| format!("Decision {i}: {}", "details ".repeat(40)))
                 .collect(),
             open_tasks: vec!["Resolve failing call: cargo test".into()],
-            key_paths: (0..32).map(|i| format!("src/module_{i}/file_{i}.rs")).collect(),
+            key_paths: (0..32)
+                .map(|i| format!("src/module_{i}/file_{i}.rs"))
+                .collect(),
             verified_facts: Vec::new(),
             updated_at_ms: 0,
         };
@@ -1304,7 +1312,10 @@ mod tests {
             "message exceeded cap: {} chars",
             msg.chars().count()
         );
-        assert!(msg.contains("Read the state file for full details."), "{msg}");
+        assert!(
+            msg.contains("Read the state file for full details."),
+            "{msg}"
+        );
         assert!(msg.contains("Goal: "), "{msg}");
         assert!(msg.contains("Decisions: "), "{msg}");
         // Goal was smartly truncated on a word boundary before superlongfinalword.
@@ -1326,6 +1337,10 @@ mod tests {
         }
         assert_eq!(tracker.key_paths.len(), MAX_KEY_PATHS);
         assert!(!tracker.key_paths.contains(&"src/f0.rs".to_owned()));
-        assert!(tracker.key_paths.contains(&format!("src/f{}.rs", MAX_KEY_PATHS + 4)));
+        assert!(
+            tracker
+                .key_paths
+                .contains(&format!("src/f{}.rs", MAX_KEY_PATHS + 4))
+        );
     }
 }
