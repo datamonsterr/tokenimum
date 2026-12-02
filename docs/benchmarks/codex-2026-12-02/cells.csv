@@ -1,0 +1,25 @@
+arm,task,run,account,model,tkm_version,hook_shim,pass,hidden_pass,suite_pass,invalid,invalid_reasons,duration_s,num_turns,input_tokens,cached_tokens,output_tokens,total_tokens,quota_used_pct,cb_crossings,cb_state_written,compactions,started,peak_context_tokens,codex_compactions,tkm_config,auto_compact_limit
+context_budget,context-click-backlog,1,codex-3,gpt-6.2-sol,tkm 0.1.6,False,False,False,False,False,,265.2,1,602304,535040,6539,608843,1,1,1,2,2026-12-02T14:26:41.792Z,32767,2,context_budget.threshold_tokens=35000,35000
+context_budget,context-click-backlog,2,codex-1,gpt-6.2-sol,tkm 0.1.6,False,False,False,False,False,,386.3,1,895859,784256,9195,905054,1,0,0,3,2026-12-02T14:26:42.502Z,34393,3,context_budget.threshold_tokens=35000,35000
+context_budget,context-click-backlog,3,codex-3,gpt-6.2-sol,tkm 0.1.6,False,False,False,False,False,,268.5,1,630573,568448,7093,637666,1,0,0,2,2026-12-02T14:33:50.081Z,34888,2,context_budget.threshold_tokens=35000,35000
+context_budget,context-commander-backlog,1,codex-1,gpt-6.2-sol,tkm 0.1.6,False,True,True,True,False,,118,1,339387,291968,3005,342392,1,0,0,1,2026-12-02T14:45:23.235Z,34842,1,context_budget.threshold_tokens=35000,35000
+context_budget,context-commander-backlog,2,codex-3,gpt-6.2-sol,tkm 0.1.6,False,True,True,True,True,path into the bench cache (tkm-bench/runs/context_budget__context-commander-) in tool output (Bash),141.2,1,422548,392832,3839,426387,0,0,0,1,2026-12-02T14:49:41.303Z,34099,1,context_budget.threshold_tokens=35000,35000
+context_budget,context-commander-backlog,3,codex-1,gpt-6.2-sol,tkm 0.1.6,False,True,True,True,False,,113.8,1,350659,316544,3299,353958,0,0,0,1,2026-12-02T14:49:42.261Z,34794,1,context_budget.threshold_tokens=35000,35000
+context_budget,context-dayjs-backlog,1,codex-3,gpt-6.2-sol,tkm 0.1.6,False,True,True,True,False,,114.3,1,276292,232320,3627,279919,1,0,0,1,2026-12-02T14:42:01.631Z,34848,1,context_budget.threshold_tokens=35000,35000
+context_budget,context-dayjs-backlog,2,codex-1,gpt-6.2-sol,tkm 0.1.6,False,True,True,True,False,,167.6,1,475110,418048,4497,479607,0,1,1,1,2026-12-02T14:42:04.681Z,34482,1,context_budget.threshold_tokens=35000,35000
+context_budget,context-dayjs-backlog,3,codex-3,gpt-6.2-sol,tkm 0.1.6,False,True,True,True,False,,225.3,1,507116,445184,5197,512313,0,0,0,2,2026-12-02T14:45:20.060Z,34842,2,context_budget.threshold_tokens=35000,35000
+context_budget,context-jinja-backlog,1,codex-1,gpt-6.2-sol,tkm 0.1.6,False,True,True,True,False,,172.6,1,368691,336768,4774,373465,1,0,0,1,2026-12-02T14:33:50.735Z,32876,1,context_budget.threshold_tokens=35000,35000
+context_budget,context-jinja-backlog,2,codex-3,gpt-6.2-sol,tkm 0.1.6,False,True,True,True,False,,174.7,1,419235,372352,5007,424242,0,0,0,1,2026-12-02T14:38:56.865Z,34152,1,context_budget.threshold_tokens=35000,35000
+context_budget,context-jinja-backlog,3,codex-1,gpt-6.2-sol,tkm 0.1.6,False,True,True,True,False,,168.4,1,391689,336384,4773,396462,0,0,0,1,2026-12-02T14:38:57.518Z,34664,1,context_budget.threshold_tokens=35000,35000
+off,context-click-backlog,1,codex-1,gpt-6.2-sol,tkm 0.1.6,False,False,False,False,False,,350,1,1916622,1851136,11684,1928306,1,0,0,0,2026-12-02T13:59:42.820Z,71484,0,,
+off,context-click-backlog,2,codex-3,gpt-6.2-sol,tkm 0.1.6,False,False,False,False,True,path into the bench cache (tkm-bench/runs/off__context-click-backlo) in tool output (Bash),271.9,1,1178967,1122304,9206,1188173,1,0,0,0,2026-12-02T13:59:43.497Z,60011,0,,
+off,context-click-backlog,3,codex-1,gpt-6.2-sol,tkm 0.1.6,False,False,False,False,False,,415.1,1,2168595,2104576,14066,2182661,1,0,0,0,2026-12-02T14:06:11.879Z,68397,0,,
+off,context-commander-backlog,1,codex-3,gpt-6.2-sol,tkm 0.1.6,False,True,True,True,False,,130.3,1,500145,470656,3904,504049,0,0,0,0,2026-12-02T14:21:54.984Z,41519,0,,
+off,context-commander-backlog,2,codex-1,gpt-6.2-sol,tkm 0.1.6,False,True,True,True,False,,114.1,1,542384,506496,3347,545731,0,0,0,0,2026-12-02T14:24:30.365Z,44334,0,,
+off,context-commander-backlog,3,codex-3,gpt-6.2-sol,tkm 0.1.6,False,True,True,True,False,,111.8,1,514192,466048,3318,517510,0,0,0,0,2026-12-02T14:24:31.284Z,41723,0,,
+off,context-dayjs-backlog,1,codex-1,gpt-6.2-sol,tkm 0.1.6,False,True,True,True,False,,184.4,1,1032678,995840,6005,1038683,1,0,0,0,2026-12-02T14:16:56.738Z,47330,0,,
+off,context-dayjs-backlog,2,codex-3,gpt-6.2-sol,tkm 0.1.6,False,True,True,True,False,,262.9,1,1039244,975360,8865,1048109,1,0,0,0,2026-12-02T14:17:00.021Z,53592,0,,
+off,context-dayjs-backlog,3,codex-1,gpt-6.2-sol,tkm 0.1.6,False,True,True,True,False,,129.3,1,479447,435968,4228,483675,0,0,0,0,2026-12-02T14:21:51.828Z,44676,0,,
+off,context-jinja-backlog,1,codex-3,gpt-6.2-sol,tkm 0.1.6,False,True,True,True,False,,183,1,589338,542336,7089,596427,0,0,0,0,2026-12-02T14:06:12.552Z,44534,0,,
+off,context-jinja-backlog,2,codex-1,gpt-6.2-sol,tkm 0.1.6,False,True,True,True,False,,180.5,1,572829,532096,6304,579133,0,0,0,0,2026-12-02T14:13:45.977Z,44865,0,,
+off,context-jinja-backlog,3,codex-3,gpt-6.2-sol,tkm 0.1.6,False,True,True,True,False,,129,1,375664,318848,4493,380157,0,0,0,0,2026-12-02T14:13:46.612Z,39511,0,,

@@ -269,16 +269,17 @@ tkm dashboard
 
 ### Agent benchmark: features off vs on ([#43](https://github.com/datamonsterr/tokenimum/issues/43))
 
-72 sandboxed runs on Antigravity CLI 1.5.21 (`gemini-4-hydrogen-high`, 4 subscription accounts alternated per cell). 8 frozen tasks, 3 runs per arm per task, hidden graders and a leak scan, tokenimum v0.1.4. Full report: [docs/benchmarks](docs/benchmarks/README.md).
+Two sandboxed runs on subscription/plan logins (`cache_keepalive` and `model_routing` are N/A per [ADR 0054](docs/adr/0054-cache-keepalive-terms.md)). Full reports, per-task tables, and raw CSVs: [docs/benchmarks](docs/benchmarks/README.md).
 
-| Arm | Hidden tests pass | Valid pass (rules) | Token ratio vs `off` (geo-mean over tasks) |
-| --- | --- | --- | --- |
-| `off` | 24/24 | 24/24 | 1.000 |
-| `context_budget` | 24/24 | 23/24 (1 leak-scan false positive) | 0.934 |
-| `all` (existing features + `context_budget`) | 24/24 | 23/24 (1 leak-scan false positive) | 0.936 |
-| `cache_keepalive`, `model_routing` | N/A on subscription logins ([ADR 0054](docs/adr/0054-cache-keepalive-terms.md)) | | |
+| Harness | Model & `tkm` | Tasks & cells | `context_budget` threshold | Compactions (`cb` arm) | Hidden pass (`off` vs `cb`) | Valid pass (`off` vs `cb`) | Token ratio vs `off` (geo-mean) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **Antigravity (`agy` 1.5.21)** | `gemini-4-hydrogen-high`, `v0.1.4` | 8 main tasks, 72 cells (`off`, `cb`, `all`) | 100k (default) | 0 / 24 cells (no host compaction) | 24/24 vs 24/24 | 24/24 vs 23/24 (1 leak-scan FP) | 0.934 (`cb`), 0.936 (`all`) |
+| **Codex CLI 0.172.0** | `gpt-6.2-sol`, `v0.1.6` | 4 context-heavy tasks, 24 cells (`off`, `cb`) | 35k (100k never triggers; peaks 39–71k) | 1.42/cell (12/12 cells) | 9/12 vs 9/12 | 9/12 vs 8/12 (1 port-9229 cross-cell leak) | 0.577 (`cb`) |
 
-Pass rate did not drop. Token differences range from −39% to +31% per task, which is within run-to-run noise at n = 3, so no saving is claimed. agy has no host compaction tokenimum can trigger, so the context budget's main lever was not exercised. Codex and Anthropic API-key runs are next. New features stay off by default.
+- On **agy**, `context_budget` did not lower pass rate, and token differences (−39% to +31% per task) are within run-to-run noise at `n = 3`.
+- On **Codex**, per-call context stays ~20–60k, so the 100k default is inert; lowering the limit to 35k cut total tokens by ~42% median (0.577 geo-mean) without hurting pass rate.
+- However, the Codex saving came from Codex's own compaction at `model_auto_compact_token_limit = 35000`: tokenimum's post-compaction re-injection reached the agent in 0/12 cells on `codex exec`.
+- New features stay **off by default** until Codex re-injection is investigated and fixed.
 
 ### Decision models: Cloudflare Clef vs OpenRouter Jev
 
