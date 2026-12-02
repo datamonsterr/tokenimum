@@ -5,6 +5,14 @@ All notable changes to `tokenimum` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5] - 2026-12-02
+
+### Fixed
+- **Daemon startup race (#72, closes #63):** `tkmd` binds `tkmd-monitor.sock` before `tkmd.sock`, so seeing the hook socket implies the monitor socket exists. `tkm init` waits up to 5 s for a half-started daemon, and `tkm doctor` retries a missing monitor socket for 2 s.
+
+### Documentation
+- **Agent benchmark harness and agy results (#48):** Added the agent benchmark harness (`bench/agents/`) and documented the Antigravity CLI benchmark results (`docs/benchmarks/`).
+
 ## [0.1.4] - 2026-12-02
 
 ### Fixed
