@@ -1,0 +1,81 @@
+setupAgentStartupPolicy: start-immediately
+scripts:
+  setup: |
+    set -euo pipefail
+    : "${ORCA_ROOT_PATH:?ORCA_ROOT_PATH is required}"
+    : "${ORCA_WORKTREE_PATH:?ORCA_WORKTREE_PATH is required}"
+    : "${ORCA_WORKSPACE_NAME:?ORCA_WORKSPACE_NAME is required}"
+    cd "$ORCA_WORKTREE_PATH"
+
+    # Copy missing, untracked env files from the main checkout, including ignored secrets.
+    if git -C "$ORCA_ROOT_PATH" rev-parse --show-toplevel >/dev/null 2>&1; then
+      while IFS= read -r -d '' src; do
+        f="${src#"$ORCA_ROOT_PATH"/}"
+        case "$(basename "$f")" in .env|.env.*|.dev.vars) ;; *) continue ;; esac
+        case "$f" in *.example|*.example.*) continue ;; esac
+        if git -C "$ORCA_ROOT_PATH" ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then continue; fi
+        if [ ! -e "$ORCA_WORKTREE_PATH/$f" ]; then
+          mkdir -p "$ORCA_WORKTREE_PATH/$(dirname "$f")"
+          cp -p "$ORCA_ROOT_PATH/$f" "$ORCA_WORKTREE_PATH/$f"
+          echo "env: copied $f"
+        fi
+      done < <(find "$ORCA_ROOT_PATH" -maxdepth 5 \( -name .git -o -name target -o -name node_modules -o -name worktrees \) -prune -o -type f \( -name '.env' -o -name '.env.*' -o -name '.dev.vars' \) -print0)
+    fi
+    if [ ! -e .env ] && [ -f .env.example ]; then
+      cp .env.example .env
+      echo "env: copied .env.example to .env"
+    fi
+
+    if { [ -f mise.toml ] || [ -f .mise.toml ] || [ -f .tool-versions ]; } && command -v mise >/dev/null 2>&1; then
+      mise trust --quiet
+      mise install --quiet
+      echo "toolchain: mise installed declared versions"
+    fi
+    if [ -f pnpm-lock.yaml ] && command -v pnpm >/dev/null 2>&1; then
+      pnpm install --frozen-lockfile --prefer-offline
+      echo "dependencies: pnpm installed"
+    fi
+    if [ -f uv.lock ] && command -v uv >/dev/null 2>&1; then
+      uv sync --frozen
+      echo "dependencies: uv synced"
+    fi
+
+    if [ -f Cargo.toml ]; then
+      case "$ORCA_WORKSPACE_NAME" in
+        ''|*[!a-zA-Z0-9._-]*) echo "invalid ORCA_WORKSPACE_NAME" >&2; exit 1 ;;
+      esac
+      mkdir -p .cargo "$HOME/.cache/cargo-target/wt/$ORCA_WORKSPACE_NAME"
+      if [ ! -e .cargo/config.toml ]; then
+        cat > .cargo/config.toml <<EOF
+    [build]
+    target-dir = "$HOME/.cache/cargo-target/wt/$ORCA_WORKSPACE_NAME"
+    EOF
+        echo "rust: configured isolated Cargo target directory"
+      else
+        echo "rust: kept existing .cargo/config.toml"
+      fi
+    fi
+  archive: |
+    set +e
+    case "${ORCA_WORKTREE_PATH:-}" in
+      ''|/) ;;
+      *)
+        path="$(cd "$ORCA_WORKTREE_PATH" 2>/dev/null && pwd -P)"
+        if [ -n "$path" ] && command -v ps >/dev/null 2>&1; then
+          for pid in $(ps -eo pid=); do
+            [ "$pid" = "$$" ] && continue
+            [ "$pid" = "$PPID" ] && continue
+            cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null)"
+            case "$cwd" in "$path"|"$path"/*) kill "$pid" 2>/dev/null || true ;; esac
+          done
+        fi
+        case "${ORCA_WORKSPACE_NAME:-}" in
+          ''|*[!a-zA-Z0-9._-]*) ;;
+          *) rm -rf "$HOME/.cache/cargo-target/wt/$ORCA_WORKSPACE_NAME" || true ;;
+        esac
+        if [ -d "$path" ] && command -v mise >/dev/null 2>&1; then
+          (cd "$path" && mise trust --untrust --quiet) || true
+        fi
+        ;;
+    esac
+    true
