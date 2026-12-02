@@ -102,7 +102,7 @@ function agySegments(r, segs, state) {
 
 // ── so account list ──────────────────────────────────────────────────────────
 function parseHeadroom(s) {
-  const str = String(s || '').trim();
+  const str = String(s || '').trim().replace(/^[a-z0-9_-]+:\s*/i, '');
   if (!str) return { state: 'unknown', five_h_pct: null, weekly_pct: null };
   const state = str.split(/\s+/)[0];
   const f = /\b5h\s+(\d+(?:\.\d+)?)%/.exec(str);
@@ -118,7 +118,7 @@ function accountSnapshot(list, names, pool = 'gemini') {
     const a = byName.get(n);
     if (!a) { snap[n] = { state: 'missing', five_h_pct: null, weekly_pct: null, active_runs: null }; continue; }
     const h = a.headroom || {};
-    const s = h[pool] !== undefined ? h[pool] : Object.values(h)[0];
+    const s = typeof h === 'string' ? h : (h[pool] !== undefined ? h[pool] : Object.values(h)[0]);
     snap[n] = { ...parseHeadroom(s), active_runs: a.active_runs == null ? null : a.active_runs };
   }
   return snap;

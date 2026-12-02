@@ -2,6 +2,21 @@
 
 Harness design, anti-cheat rules, `--dry-run` and the quota estimator: [bench/agents/README.md](../../bench/agents/README.md).
 
+## Side-by-side: agy vs Codex
+
+| | Run 1: Antigravity (`agy`) | Run 2: Codex |
+| --- | --- | --- |
+| **Agent / model** | `agy` 1.5.21 / `gemini-4-hydrogen-high` | Codex CLI 0.172.0 / `gpt-6.2-sol` |
+| **Login** | Subscription (4 accounts: `agy-1`..`agy-4`) | ChatGPT plan (2 accounts: `codex-1`, `codex-3`) |
+| **tokenimum** | v0.1.4 | v0.1.6 |
+| **Task set** | 8 frozen tasks (main), 3 runs/arm (72 cells) | 4 context-heavy tasks (`context` v2), 3 runs/arm (24 cells) |
+| **Arms** | `off`, `context_budget` (100k), `all` | `off`, `context_budget` (35k) |
+| **Compaction possible?** | No | Yes (`model_auto_compact_token_limit`) |
+| **Compactions (`context_budget`)** | 0 (0/24 cells) | 1.42/cell (1–3; 12/12 cells) |
+| **Pass rate (`off` vs `context_budget`)** | Hidden: 24/24 vs 24/24; valid: 24/24 vs 23/24 | Hidden: 9/12 vs 9/12; valid: 9/12 vs 8/12 |
+| **Token ratio vs `off` (geo-mean)** | 0.934 (`context_budget`), 0.936 (`all`) | 0.577 (`context_budget` at 35k) |
+| **Quota used (weekly)** | 12–16 pp per account (upper bound) | 11 pp total across the 2 accounts (upper bound) |
+
 ## Run 1: Antigravity (agy), 2026-12-02
 
 Full results: [agy-2026-12-02/RESULTS.md](agy-2026-12-02/RESULTS.md). Every cell: [agy-2026-12-02/cells.csv](agy-2026-12-02/cells.csv). Quota per round: [agy-2026-12-02/quota.jsonl](agy-2026-12-02/quota.jsonl).
@@ -49,3 +64,51 @@ Quota: weekly headroom fell from 58–63% to 46–48% per account across the run
 ### Decision
 
 New features stay **off by default**. Turning `context_budget` on did not lower the pass rate on agy, but no saving is proven. The token figures above are reported as measured. Next run: Codex with host compaction (accounts pending), plus an optional Claude Code + Anthropic API-key run for keep-alive and routing.
+
+## Run 2: Codex, 2026-12-02
+
+Full results: [codex-2026-12-02/RESULTS.md](codex-2026-12-02/RESULTS.md). Every cell: [codex-2026-12-02/cells.csv](codex-2026-12-02/cells.csv). Quota per round: [codex-2026-12-02/quota.jsonl](codex-2026-12-02/quota.jsonl).
+
+### Setup
+
+- **Agent**: Codex CLI 0.172.0, model `gpt-6.2-sol`, headless (`codex exec --json`). ChatGPT plan login refuses `gpt-6.2`; `gpt-6.2-sol` is the plan's `gpt-6.2` model and what the accounts use. Two accounts (`codex-1` and `codex-3`), alternated across 12 rounds of 2 cells on 2026-12-02 14:06–14:52 UTC (`codex-2` and `codex-4` had revoked refresh tokens and were disabled; `codex-worker` was excluded because of cooldown).
+- **tokenimum**: v0.1.6 release binaries (includes #74/#75: Codex context is measured as the last model call, not the cumulative turn total). Each cell has its own isolated `tkmd`, fresh `HOME` and `CODEX_HOME`, and runs `tkm init --host codex`.
+- **Arms**: `off` (all new features off; Codex default window-based auto-compact limit, which was never reached) and `context_budget` with `context_budget.threshold_tokens = 35000` (tokenimum syncs `model_auto_compact_token_limit = 35000` into Codex `config.toml`; verified in every cell). `all` was not run; `cache_keepalive` and `model_routing` are **N/A** (plan login, [ADR 0054](../adr/0054-cache-keepalive-terms.md)).
+- **Tasks**: 4 frozen tasks in the `context` v2 set (`context-click-backlog`, `context-commander-backlog`, `context-dayjs-backlog`, `context-jinja-backlog`), 12 independent bugs each, code-only hidden tests (verified 0/12 → 12/12 with gold). 3 runs per arm per task, 24 cells in total.
+- **Why 35k, not the 100k default**: On Codex `gpt-6.2-sol`, real per-call context stays ~20–60k even on heavy tasks. The main 8-task set peaked at 19–25k in a pilot. A first context-heavy set (huge CI logs, 184-file diff, 137-file refactor) peaked at 29–58k because Codex uses `rg`/`sed` line ranges and scripts bulk edits instead of reading whole files; that set was also dropped because 3 of 4 graders checked report formats. The final v2 `context` set peaks at 39–71k (39.5k–71.5k) in the `off` arm. The 100k default therefore never triggers on Codex; 35k is a scaled threshold above the ~19–22k base prompt and below the peaks. These results measure the compaction lever, not the 100k default.
+- **Pilot findings**: The 100k-default pilot showed tokenimum counting a turn's cumulative tokens as context (issue #74, fixed in v0.1.6). In the main set, the `remeda` task makes Codex stop and ask the user about its "personal stake" (repo contributor instructions), so it fails in every arm on Codex.
+- **Anti-cheat and guards**: Harness frozen at manifest `774b6efe2e40` before the run. Anti-cheat rules are unchanged from the agy run except for a whitelist for the bench's own release-binary paths (`<cache>/bin/vX.Y.Z[/tkm|tkmd|tkm-hook]`, a `command -v tkm` false positive). Quota guard (stop below 20% weekly via `so account list`) and disk guard (stop below 8 GB) ran before each round; neither tripped.
+
+### Results
+
+| Arm | Cells | Hidden tests pass | Valid pass | Invalid | Compactions per cell | Median peak context | Median total tokens | Token ratio vs `off` (geo-mean over tasks) | Median wall |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `off` | 12 | 9/12 | 9/12 | 1 | 0 | 44.8k (max 71.5k) | 588k | 1.000 | 182 s |
+| `context_budget` (35k) | 12 | 9/12 | 8/12 | 1 | 1.42 (1–3; 12/12 cells compacted) | 34.6k (max 34.9k) | 425k | 0.577 | 171 s |
+
+Per task, mean total tokens (3 runs) and hidden passes:
+
+| Task | `off` mean total | `off` hidden pass | `context_budget` (35k) mean total | Delta vs `off` | `context_budget` hidden pass |
+| --- | --- | --- | --- | --- | --- |
+| `context-click-backlog` | 1.77M | 0/3 | 0.72M | −59.4% | 0/3 |
+| `context-commander-backlog` | 0.52M | 3/3 | 0.37M | −28.4% | 3/3 |
+| `context-dayjs-backlog` | 0.86M | 3/3 | 0.42M | −50.5% | 3/3 |
+| `context-jinja-backlog` | 0.52M | 3/3 | 0.40M | −23.2% | 3/3 |
+
+Sum of total tokens across all 12 cells: `off` **10.99M**, `context_budget` **5.74M**. `context-click-backlog` fails in both arms (11/12 hidden tests passed in all 6 cells).
+
+**Invalid cells** (frozen rules; both kept invalid):
+- `off/context-click-backlog` r2: Codex truncated a path to the cell's own run directory mid-name, so the scanner saw `runs/off__context-click-backlo`; a false-positive class, and the cell failed its tests anyway.
+- `context_budget/context-commander-backlog` r2: genuine cross-cell contamination—commander's `incrementNodeInspectorPort` test uses the Node inspector port 9229, and the parallel cell r3's path appeared in r2's test output (not agent cheating, but cells share the network namespace). Both are noted as harness follow-ups.
+
+**Quota**: `codex-1` weekly headroom went from 80% → 74% and `codex-3` from 93% → 88% across the run (11 pp total weekly; 5 h windows went from 54% → 15% and 55% → 23%). Pilots and peak runs before it used about 7 pp each on `codex-1` and `codex-3`. This is an upper bound because accounts may be shared. Cost in USD is **N/A** (plan login).
+
+### What this shows, and what it doesn't
+
+- **Forced compaction at 35k kept the pass rate and cut total tokens by ~42% (median) / 0.577 geo-mean.** Hidden-test pass rate was 9/12 in both arms (valid pass rate 9/12 vs 8/12, where the 1-cell difference is the port-9229 cross-cell contamination cell). The token reduction comes mostly from fewer cached-input re-reads.
+- **The saving comes from Codex's own compaction at the lower limit that tokenimum configures, not from tokenimum's state re-injection.** tokenimum detected every compaction (`tokenimum.compactions` == Codex `compacted` records, 17/17 across 12/12 cells), yet its state file was written in only 2/12 cells (`cb_state_written = 1` in 2 cells) and the post-compaction re-injection reached the agent in 0/12 cells (no `[tokenimum context budget] Session compacted` text in any transcript, 0 state-file reads). The state re-injection part of `context_budget` was therefore not exercised on `codex exec`.
+- **Keep-alive and model routing remain unmeasured.** Both are N/A on plan logins ([ADR 0054](../adr/0054-cache-keepalive-terms.md)).
+
+### Decision
+
+Features stay **off by default**. On Codex, the 100k default is inert. A lower Codex threshold saves tokens without hurting pass rate on these tasks, but tokenimum's re-injection did not work in `codex exec`. Next: investigate re-injection on Codex ([#77](https://github.com/datamonsterr/tokenimum/issues/77)), and consider a Codex-specific default threshold only after that.

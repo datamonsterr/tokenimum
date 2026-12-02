@@ -9,5 +9,11 @@
     "long-5m-ci-gate",
     "long-1h-worker-poll"
   ],
-  "holdout": []
+  "holdout": [],
+  "context": [
+    "context-click-backlog",
+    "context-jinja-backlog",
+    "context-dayjs-backlog",
+    "context-commander-backlog"
+  ]
 }

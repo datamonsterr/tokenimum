@@ -1,0 +1,217 @@
+diff --git a/src/constant.js b/src/constant.js
+index 22d6e8a..5254734 100644
+--- a/src/constant.js
++++ b/src/constant.js
+@@ -27,4 +27,4 @@ export const INVALID_DATE_STRING = 'Invalid Date'
+
+ // regex
+ export const REGEX_PARSE = /^(\d{4})[-/]?(\d{1,2})?[-/]?(\d{0,2})[Tt\s]*(\d{1,2})?:?(\d{1,2})?:?(\d{1,2})?[.:]?(\d+)?$/
+-export const REGEX_FORMAT = /\[([^\]]+)]|Y{1,4}|M{1,4}|D{1,2}|d{1,4}|H{1,2}|h{1,2}|a|A|m{1,2}|s{1,2}|Z{1,2}|SSS/g
++export const REGEX_FORMAT = /\[([^\]]+)]|YYYY|YY|M{1,4}|D{1,2}|d{1,4}|H{1,2}|h{1,2}|a|A|m{1,2}|s{1,2}|Z{1,2}|SSS/g
+diff --git a/src/locale/en-au.js b/src/locale/en-au.js
+index 90c83c4..add967d 100644
+--- a/src/locale/en-au.js
++++ b/src/locale/en-au.js
+@@ -9,7 +9,6 @@ const locale = {
+   weekdaysShort: 'Sun_Mon_Tue_Wed_Thu_Fri_Sat'.split('_'),
+   monthsShort: 'Jan_Feb_Mar_Apr_May_Jun_Jul_Aug_Sep_Oct_Nov_Dec'.split('_'),
+   weekdaysMin: 'Su_Mo_Tu_We_Th_Fr_Sa'.split('_'),
+-  ordinal: n => n,
+   formats: {
+     LT: 'h:mm A',
+     LTS: 'h:mm:ss A',
+@@ -32,6 +31,11 @@ const locale = {
+     MM: '%d months',
+     y: 'a year',
+     yy: '%d years'
++  },
++  ordinal: (n) => {
++    const s = ['th', 'st', 'nd', 'rd']
++    const v = n % 100
++    return `[${n}${(s[(v - 20) % 10] || s[v] || s[0])}]`
+   }
+ }
+
+diff --git a/src/locale/it.js b/src/locale/it.js
+index 08f660b..b4bceb0 100644
+--- a/src/locale/it.js
++++ b/src/locale/it.js
+@@ -23,7 +23,7 @@ const locale = {
+     s: 'qualche secondo',
+     m: 'un minuto',
+     mm: '%d minuti',
+-    h: 'un\' ora',
++    h: 'un\'ora',
+     hh: '%d ore',
+     d: 'un giorno',
+     dd: '%d giorni',
+diff --git a/src/locale/km.js b/src/locale/km.js
+index 91c942f..fc49601 100644
+--- a/src/locale/km.js
++++ b/src/locale/km.js
+@@ -32,7 +32,8 @@ const locale = {
+     MM: '%d ខែ',
+     y: 'មួយឆ្នាំ',
+     yy: '%d ឆ្នាំ'
+-  }
++  },
++  meridiem: hour => (hour > 12 ? 'ល្ងាច' : 'ព្រឹក')
+ }
+
+ dayjs.locale(locale, null, true)
+diff --git a/src/plugin/customParseFormat/index.js b/src/plugin/customParseFormat/index.js
+index b6cf11c..c708283 100644
+--- a/src/plugin/customParseFormat/index.js
++++ b/src/plugin/customParseFormat/index.js
+@@ -1,6 +1,6 @@
+ import { u } from '../localizedFormat/utils'
+
+-const formattingTokens = /(\[[^[]*\])|([-_:/.,()\s]+)|(A|a|YYYY|YY?|ww?|MM?M?M?|Do|DD?|hh?|HH?|mm?|ss?|S{1,3}|z|ZZ?)/g
++const formattingTokens = /(\[[^[]*\])|([-_:/.,()\s]+)|(A|a|Q|YYYY|YY?|ww?|MM?M?M?|Do|DD?|hh?|HH?|mm?|ss?|S{1,3}|z|ZZ?)/g
+
+ const match1 = /\d/ // 0 - 9
+ const match2 = /\d\d/ // 00 - 99
+@@ -66,6 +66,9 @@ const expressions = {
+   a: [matchWord, function (input) {
+     this.afternoon = meridiemMatch(input, true)
+   }],
++  Q: [match1, function (input) {
++    this.month = ((input - 1) * 3) + 1
++  }],
+   S: [match1, function (input) {
+     this.milliseconds = +input * 100
+   }],
+diff --git a/src/plugin/dayOfYear/index.js b/src/plugin/dayOfYear/index.js
+index 018ef33..f4960da 100644
+--- a/src/plugin/dayOfYear/index.js
++++ b/src/plugin/dayOfYear/index.js
+@@ -1,7 +1,8 @@
+-export default (o, c) => {
++export default (o, c, d) => {
+   const proto = c.prototype
+   proto.dayOfYear = function (input) {
+-    const dayOfYear = Math.round((this.startOf('day') - this.startOf('year')) / 864e5) + 1
++    // d(this) is for badMutable
++    const dayOfYear = Math.round((d(this).startOf('day') - d(this).startOf('year')) / 864e5) + 1
+     return input == null ? dayOfYear : this.add(input - dayOfYear, 'day')
+   }
+ }
+diff --git a/src/plugin/duration/index.js b/src/plugin/duration/index.js
+index 40de783..5aaacee 100644
+--- a/src/plugin/duration/index.js
++++ b/src/plugin/duration/index.js
+@@ -199,7 +199,7 @@ class Duration {
+     } else {
+       base = this.$d[pUnit]
+     }
+-    return base === 0 ? 0 : base // a === 0 will be true on both 0 and -0
++    return base || 0 // a === 0 will be true on both 0 and -0
+   }
+
+   add(input, unit, isSubtract) {
+diff --git a/src/plugin/minMax/index.js b/src/plugin/minMax/index.js
+index f515c60..8b3e2d3 100644
+--- a/src/plugin/minMax/index.js
++++ b/src/plugin/minMax/index.js
+@@ -1,12 +1,18 @@
+ export default (o, c, d) => {
+   const sortBy = (method, dates) => {
+-    if (!dates || !dates.length || !dates[0] || (dates.length === 1 && !dates[0].length)) {
++    if (
++      !dates ||
++      !dates.length ||
++      (dates.length === 1 && !dates[0]) ||
++      (dates.length === 1 && Array.isArray(dates[0]) && !dates[0].length)
++    ) {
+       return null
+     }
+     if (dates.length === 1 && dates[0].length > 0) {
+       [dates] = dates
+     }
+-    let result
++    dates = dates.filter(date => date)
++    let result;
+     [result] = dates
+     for (let i = 1; i < dates.length; i += 1) {
+       if (!dates[i].isValid() || dates[i][method](result)) {
+diff --git a/src/plugin/negativeYear/index.js b/src/plugin/negativeYear/index.js
+index 6a3fbea..6fc90c0 100644
+--- a/src/plugin/negativeYear/index.js
++++ b/src/plugin/negativeYear/index.js
+@@ -2,10 +2,16 @@ export default (_, c, dayjs) => {
+   const proto = c.prototype
+
+   const parseDate = (cfg) => {
+-    const { date } = cfg
++    const { date, utc } = cfg
+     if (typeof date === 'string' && date.charAt(0) === '-') {
+-      const newDate = new Date(date.slice(1))
+-      const fullYear = newDate.getFullYear()
++      const normalData = date.slice(1)
++      let newDate = dayjs(normalData)
++      if (utc) {
++        newDate = dayjs.utc(normalData)
++      } else {
++        newDate = dayjs(normalData)
++      }
++      const fullYear = newDate.year()
+       if (date.indexOf(`-${fullYear}`) !== -1) {
+         return dayjs(newDate).subtract(fullYear * 2, 'year').toDate()
+       }
+diff --git a/src/plugin/objectSupport/index.js b/src/plugin/objectSupport/index.js
+index 6501666..bd32358 100644
+--- a/src/plugin/objectSupport/index.js
++++ b/src/plugin/objectSupport/index.js
+@@ -1,6 +1,6 @@
+ export default (o, c, dayjs) => {
+   const proto = c.prototype
+-  const isObject = obj => !(obj instanceof Date) && !(obj instanceof Array)
++  const isObject = obj => obj !== null && !(obj instanceof Date) && !(obj instanceof Array)
+         && !proto.$utils().u(obj) && (obj.constructor.name === 'Object')
+   const prettyUnit = (u) => {
+     const unit = proto.$utils().p(u)
+diff --git a/src/plugin/timezone/index.js b/src/plugin/timezone/index.js
+index 44e78c1..b541416 100644
+--- a/src/plugin/timezone/index.js
++++ b/src/plugin/timezone/index.js
+@@ -93,6 +93,7 @@ export default (o, c, d) => {
+   const proto = c.prototype
+
+   proto.tz = function (timezone = defaultTimezone, keepLocalTime) {
++    if (!this.isValid()) return this
+     const oldOffset = this.utcOffset()
+     const date = this.toDate()
+     const target = date.toLocaleString('en-US', { timeZone: timezone })
+@@ -140,6 +141,11 @@ export default (o, c, d) => {
+       return d(input).tz(timezone)
+     }
+     const localTs = d.utc(input, parseFormat).valueOf()
++    if (Number.isNaN(localTs)) {
++      const ins = d(NaN)
++      ins.$x.$timezone = timezone
++      return ins
++    }
+     const [targetTs, targetOffset] = fixOffset(localTs, previousOffset, timezone)
+     const ins = d(targetTs).utcOffset(targetOffset)
+     ins.$x.$timezone = timezone
+diff --git a/src/plugin/updateLocale/index.js b/src/plugin/updateLocale/index.js
+index 7126f7e..bf3e538 100644
+--- a/src/plugin/updateLocale/index.js
++++ b/src/plugin/updateLocale/index.js
+@@ -5,6 +5,14 @@ export default (option, Dayjs, dayjs) => {
+     if (!localeConfig) return
+     const customConfigKeys = customConfig ? Object.keys(customConfig) : []
+     customConfigKeys.forEach((c) => {
+-      localeConfig[c] = customConfig[c]
++      if (localeConfig[c] && customConfig[c] && typeof localeConfig[c] === 'object' && typeof customConfig[c] === 'object'
++        && !Array.isArray(localeConfig[c])) {
++        localeConfig[c] = {
++          ...localeConfig[c],
++          ...customConfig[c]
++        }
++      } else {
++        localeConfig[c] = customConfig[c]
++      }
+     })
+     return localeConfig // eslint-disable-line consistent-return
+   }

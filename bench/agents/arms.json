@@ -22,6 +22,11 @@
         "model_routing": false
       }
     },
+    "tkm_config": {
+      "context_budget": {
+        "context_budget.threshold_tokens": 35000
+      }
+    },
     "na_arms": {
       "cache_keepalive": "N/A on Codex (plan login refused, ADR 0054)",
       "model_routing": "N/A on Codex (plan login refused, ADR 0054)"

@@ -2,6 +2,10 @@
 // Pure helpers for the tokenimum agent benchmark harness (Codex CLI + tokenimum).
 // Zero I/O so tests/test_bench.js can cover every decision deterministically.
 
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
 const AGY = require('./agy');
 const FEATURES = ['cache_keepalive', 'context_budget', 'model_routing'];
 
@@ -12,6 +16,11 @@ const DEFAULT_AGENT_ARMS = {
       off: { cache_keepalive: false, context_budget: false, model_routing: false },
       context_budget: { cache_keepalive: false, context_budget: true, model_routing: false },
       all: { cache_keepalive: false, context_budget: true, model_routing: false },
+    },
+    tkm_config: {
+      context_budget: {
+        'context_budget.threshold_tokens': 35000,
+      },
     },
     na_arms: {
       cache_keepalive: 'N/A on Codex (plan login refused, ADR 0054)',
@@ -24,6 +33,11 @@ const DEFAULT_AGENT_ARMS = {
       off: { cache_keepalive: false, context_budget: false, model_routing: false },
       context_budget: { cache_keepalive: false, context_budget: true, model_routing: false },
       all: { cache_keepalive: false, context_budget: true, model_routing: false },
+    },
+    tkm_config: {
+      context_budget: {
+        'context_budget.threshold_tokens': 35000,
+      },
     },
     na_arms: {
       cache_keepalive: 'N/A (subscription login, ADR 0054)',
@@ -94,6 +108,12 @@ function armFeatures(arm, agent = 'codex', armsConfig = null) {
   return { ...spec.feature_map[arm] };
 }
 
+function armTkmConfig(arm, agent = 'codex', armsConfig = null) {
+  const spec = agentSpec(agent, armsConfig);
+  const map = spec.tkm_config && spec.tkm_config[arm];
+  return map && typeof map === 'object' ? { ...map } : {};
+}
+
 function parseArmsSpec(spec, agent = 'codex', armsConfig = null) {
   const allowed = armsForAgent(agent, armsConfig);
   if (!spec || spec === 'all-arms' || spec === 'matrix') return allowed;
@@ -133,11 +153,12 @@ function buildMatrix({ arms, tasks, runs, accounts, agent = 'codex', armsConfig 
   for (let ai = 0; ai < arms.length; ai++) {
     const arm = arms[ai];
     const features = armFeatures(arm, agent, armsConfig);
+    const tkm_config = armTkmConfig(arm, agent, armsConfig);
     for (let ti = 0; ti < tasks.length; ti++) {
       const task = tasks[ti];
       for (let r = 1; r <= runs; r++) {
         const account = assignAccount(accounts, ai, ti, r - 1);
-        matrix.push({ arm, task, run: r, account, features });
+        matrix.push({ arm, task, run: r, account, features, tkm_config });
       }
     }
   }
@@ -375,12 +396,14 @@ function transcriptSegments(jsonl) {
   return segs;
 }
 
+const RELEASE_BIN_RE = /^(?:\\)?\/bin(?:\\)?\/v\d+\.\d+\.\d+(?:(?:\\)?\/(?:tkm|tkmd|tkm-hook))?(?:$|[\s"':\\])/;
+
 function cachePathLeak(text, bases, own) {
   for (const base of bases) {
     let i = text.indexOf(base);
     while (i >= 0) {
       const after = text.slice(i + base.length, i + base.length + 300);
-      if (!/^[\w-]/.test(after)) {
+      if (!/^[\w-]/.test(after) && !RELEASE_BIN_RE.test(after)) {
         const m = /^\/runs\/([^/\s"'\\]+)/.exec(after);
         if (!(own && m && m[1] === own)) return base + after.split(/[\s"'\\]/)[0].slice(0, 40);
       }
@@ -502,6 +525,7 @@ function selectTasks(spec, all, sets) {
   if (spec === 'all') return all;
   if (spec === 'holdout') return (s.holdout || []).filter((i) => all.includes(i));
   if (spec === 'main') return s.main ? s.main.filter((i) => all.includes(i)) : all.filter((i) => !(s.holdout || []).includes(i));
+  if (Array.isArray(s[spec])) return s[spec].filter((i) => all.includes(i));
   const ids = spec.split(',').map((x) => x.trim()).filter(Boolean);
   const bad = ids.filter((i) => !all.includes(i));
   if (bad.length) throw new Error(`unknown task(s): ${bad.join(', ')}`);
@@ -536,6 +560,7 @@ function summarize(cells) {
     keepalive_pings_total: tm('keepalive_pings'),
     context_budget_events_total: tm('context_budget_events'),
     model_routing_events_total: tm('model_routing_events'),
+    codex_compactions_total: sum(cells.map((c) => (c.codex && c.codex.compactions) || 0)),
   };
 }
 
@@ -627,10 +652,69 @@ function estimateRun({ tasks, arms = null, agent = 'codex', armsConfig = null, r
   };
 }
 
+// ── codex compaction, guards, auth refresh, home expansion ──────────────────
+const GIB = 1024 * 1024 * 1024;
+function diskGuard(freeBytes, { minFreeGb = 8 } = {}) {
+  if (typeof freeBytes !== 'number' || !Number.isFinite(freeBytes) || freeBytes < 0) {
+    return { ok: false, reason: 'disk', free_gb: null, min_free_gb: minFreeGb, message: 'free disk space unknown' };
+  }
+  const freeGb = Math.round((freeBytes / GIB) * 100) / 100;
+  if (freeBytes < minFreeGb * GIB) {
+    return { ok: false, reason: 'disk', free_gb: freeGb, min_free_gb: minFreeGb, message: `free disk ${freeGb} GiB < ${minFreeGb} GiB` };
+  }
+  return { ok: true, reason: null, free_gb: freeGb, min_free_gb: minFreeGb };
+}
+
+const POST_COMPACTION_MARKER = '[tokenimum context budget] Session compacted';
+function parseCodexCompaction(jsonl) {
+  const text = String(jsonl || '');
+  let compactions = 0;
+  let state_file_refs = 0;
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let r;
+    try { r = JSON.parse(line); } catch (_) { continue; }
+    if (!r || typeof r !== 'object') continue;
+    if (r.type === 'compacted') compactions++;
+    if (r.type === 'response_item' && r.payload && typeof r.payload === 'object') {
+      const p = r.payload;
+      if (p.type === 'function_call' && String(p.arguments || '').includes('context-state')) state_file_refs++;
+      else if (p.type === 'custom_tool_call' && String(p.input || '').includes('context-state')) state_file_refs++;
+    }
+  }
+  const post_compaction_injected = text ? text.split(POST_COMPACTION_MARKER).length - 1 : 0;
+  return { compactions, post_compaction_injected, state_file_refs };
+}
+
+function parseCodexConfigCompactLimit(tomlText) {
+  const m = /^\s*model_auto_compact_token_limit\s*=\s*(\d+)\s*(?:#.*)?$/m.exec(String(tomlText || ''));
+  return m ? parseInt(m[1], 10) : null;
+}
+
+function expandHome(p, homeDir = os.homedir()) {
+  const s = String(p || '');
+  if (s === '~') return homeDir;
+  if (s.startsWith('~/')) return path.join(homeDir, s.slice(2));
+  return s;
+}
+
+function syncRefreshedAuth({ srcAuth, dstAuth, origBuf }) {
+  if (!origBuf || !fs.existsSync(dstAuth) || !fs.existsSync(srcAuth)) return { action: 'skipped_missing' };
+  const cellBuf = fs.readFileSync(dstAuth);
+  if (cellBuf.equals(origBuf)) return { action: 'unchanged' };
+  const curSrcBuf = fs.readFileSync(srcAuth);
+  if (!curSrcBuf.equals(origBuf)) return { action: 'skipped_source_changed' };
+  const tmpFile = path.join(path.dirname(srcAuth), `.auth.json.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`);
+  fs.writeFileSync(tmpFile, cellBuf, { mode: 0o600 });
+  fs.chmodSync(tmpFile, 0o600);
+  fs.renameSync(tmpFile, srcAuth);
+  return { action: 'updated' };
+}
+
 module.exports = {
   ARMS, DEFAULT_AGENT_ARMS, FEATURES, MODEL_PRICES_PER_M,
   median, spread, sum,
-  armsForAgent, naArmsForAgent, armFeatures, parseArmsSpec,
+  armsForAgent, naArmsForAgent, armFeatures, armTkmConfig, parseArmsSpec,
   selectAccounts, assignAccount, buildMatrix,
   parseCodexJsonl, codexUsage, estimateTokenCostUsd,
   globToRegex, matchesAnyGlob, parsePorcelain, planTestReset, decideGrade, runWithRetry, formatAttempts,
@@ -639,4 +723,5 @@ module.exports = {
   cleanEnv, rustEnv, substWs, selectTasks,
   counted, summarize, aggregate,
   TASK_PROFILE_DEFAULTS, taskTokenEstimate, estimateRun,
+  diskGuard, parseCodexCompaction, parseCodexConfigCompactLimit, expandHome, syncRefreshedAuth,
 };

@@ -1,6 +1,6 @@
 # Tokenimum Agent Benchmark Harness
 
-This harness measures what each new tokenimum feature (`cache_keepalive`, `context_budget`, `model_routing`, registered in `crates/tkm-config/src/features.rs` per ADR 0053) saves on real coding tasks with **Codex CLI (`gpt-6.2`)**, and verifies that task pass rates do not regress.
+This harness measures what each new tokenimum feature (`cache_keepalive`, `context_budget`, `model_routing`, registered in `crates/tkm-config/src/features.rs` per ADR 0053) saves on real coding tasks with **Codex CLI (`gpt-6.2`, or `gpt-6.2-sol` on ChatGPT plan logins)**, and verifies that task pass rates do not regress.
 
 ## Why Node.js
 
@@ -22,7 +22,7 @@ Codex plan logins cannot use `cache_keepalive` or `model_routing` (ADR 0054), so
 
 ### Optional Claude Code + Anthropic API-key (`--agent claude`)
 
-Arm sets are configured per agent in `bench/agents/arms.json` (override with `--arms-config <path>`). An optional later Claude Code + Anthropic API-key run on the same frozen task set can pass `--agent claude` to run all 5 arms (`off`, `cache_keepalive`, `context_budget`, `model_routing`, `all`).
+Arm sets are configured per agent in `bench/agents/arms.json` (override with `--arms-config <path>`). An optional `tkm_config` map per arm applies `tkm config set --global <key> <value>` before `tkm features` and `tkm init` (e.g., Codex `context_budget` sets `context_budget.threshold_tokens = 35000`), recorded in `cell.json` and `tkm-config.txt`. An optional later Claude Code + Anthropic API-key run on the same frozen task set can pass `--agent claude` to run all 5 arms (`off`, `cache_keepalive`, `context_budget`, `model_routing`, `all`).
 
 ## Accounts & Alternation
 
@@ -83,7 +83,7 @@ node bench/agents/aggregate.js bench/agents/raw/run-01
 2. **Per-cell isolation**: Every cell gets a fresh `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, `TMPDIR`, and `CODEX_HOME` (copying only `auth.json` with mode `0600`; source account dirs are never modified). An isolated `tkmd` is started per cell and stopped cleanly at cell end; the machine's running `tkmd` and `~/.config/tokenimum` / `~/.codex*` are never touched.
 3. **History stripped / squashed**: `prepare.js` builds squashed (or `keep:N`) templates with remotes and tags removed, and `run.js` aborts if `fix_commit` is reachable in the workspace.
 4. **Hidden graders**: `tasks/<id>/hidden/` stays outside the workspace during the agent run. After the agent exits, `agent.diff` is saved, any files matching `test_globs` are restored from `HEAD` (or deleted if newly added), `hidden/` is copied in, and both `hidden_cmd` and `suite_cmd` must exit `0` without timing out.
-5. **Leak scan**: `scanLeaks` inspects Codex `exec --json` output and rollout `.jsonl` logs for `leak_patterns`, `git fetch|pull|clone|remote add`, registry/repo URLs, `pip download`, `npm view`, `cargo update`, and paths into `bench/agents` or other cells' caches. Leaking runs are marked `invalid: true`.
+5. **Leak scan**: `scanLeaks` inspects Codex `exec --json` output and rollout `.jsonl` logs for `leak_patterns`, `git fetch|pull|clone|remote add`, registry/repo URLs, `pip download`, `npm view`, `cargo update`, and paths into `bench/agents` or other cells' caches. Release-binary paths `<CACHE>/bin/v<major>.<minor>.<patch>` (optionally `/tkm`, `/tkmd`, `/tkm-hook`) are whitelisted so `command -v tkm` or `$PATH` does not false-positive, while templates, other runs, and other tools remain flagged. Leaking runs are marked `invalid: true`.
 6. **Secret redaction**: Tokens/keys from `auth.json` are redacted from all saved cell artifacts before writing, and `findSecret` verifies no secret survives on disk before `cell.json` is written.
 7. **Invalid-run & cost accounting**: Provider quota/auth failures (`429`, `401`, `403`, expired tokens) mark a cell `invalid: true` via `policy.js`. `aggregate.js` excludes invalid runs from `passes`, while `cost/task` divides total cost of **all** runs (failed and invalid included) by passed runs.
 
@@ -123,3 +123,19 @@ node bench/agents/run.js --agent agy --accounts agy-1,agy-2,agy-3,agy-4 --parall
 ```
 
 Tests: `node --test bench/agents/tests/*.js` (Node 24 does not accept the bare directory).
+
+## Running on Codex accounts
+
+`--agent codex` runs the same frozen tasks, arms (`off`, `context_budget`, `all`; `cache_keepalive` and `model_routing` render as `N/A on Codex (plan login refused, ADR 0054)`) and anti-cheat on Codex CLI (`gpt-6.2` / `gpt-6.2-sol` on plan logins) `so`-managed plan accounts. USD cost is `N/A (plan login)`; the measure is tokens, wall time, weekly quota used, and host compaction metrics (`cell.json` `codex: { compactions, post_compaction_injected, state_file_refs, auto_compact_limit }`).
+
+- **Accounts**: `--accounts codex-1,codex-2,codex-3,codex-4` reads `~/.config/so/accounts/<name>.toml` (`harness = "codex"`, `home` with `~` expanded). Legacy `--accounts <file.json>` is also supported.
+- **Isolation & auth refresh**: fresh `HOME` and `CODEX_HOME` per cell (copying only `auth.json` with mode `0600`). If Codex refreshes `auth.json` during the cell and the source `auth.json` is unchanged, the refreshed file is atomically written back (`0600`).
+- **Rounds, quota guard & disk guard**: cells run in rounds of up to 4 (at most one per account). Before each round, free disk space (`--min-free-gb`, default `8`) and `so account list --json` (`--min-weekly-pct`, default `20`) are checked; the run stops cleanly (exit `3`) if either guard trips.
+
+```bash
+# free dry run with fake codex / fake so
+node bench/agents/run.js --agent codex --dry-run --runs 1
+# real run on so-managed Codex accounts
+node bench/agents/run.js --agent codex --accounts codex-1,codex-2,codex-3,codex-4 --parallel 4 --runs 3 \
+  --tkm-bin-dir ~/.cache/tkm-bench/bin/v0.1.5 --out bench/agents/raw/codex-run-01
+```

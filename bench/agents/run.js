@@ -27,8 +27,9 @@ const HERE = __dirname;
 const ROOT = path.join(HERE, '..', '..');
 const CACHE = process.env.TKM_BENCH_CACHE ? path.resolve(process.env.TKM_BENCH_CACHE) : path.join(os.homedir(), '.cache', 'tkm-bench');
 const REAL_HOME = os.homedir();
-const MAX_PARALLEL = 3;
+const MAX_PARALLEL = 4;
 const MAX_PARALLEL_AGY = 4;
+const DEFAULT_MIN_FREE_GB = 8;
 const SO_ACCOUNTS_DIR = process.env.SO_ACCOUNTS_DIR || path.join(REAL_HOME, '.config', 'so', 'accounts');
 const DEFAULT_AGY_BIN = '/home/agent/.local/bin/agy-warp';
 
@@ -64,6 +65,7 @@ function parseArgs(argv) {
     codexBin: null,
     soBin: 'so',
     minWeeklyPct: AGY.MIN_WEEKLY_PCT,
+    minFreeGb: DEFAULT_MIN_FREE_GB,
     accountsArg: null,
     tkmBinDir: findTkmBinDir(),
     hookShim: true,
@@ -88,6 +90,7 @@ function parseArgs(argv) {
       case '--accounts': o.accountsArg = need(i++); o.accountsFile = path.resolve(o.accountsArg); break;
       case '--so-bin': o.soBin = need(i++); break;
       case '--min-weekly-pct': o.minWeeklyPct = Number(need(i++)); break;
+      case '--min-free-gb': o.minFreeGb = Number(need(i++)); break;
       case '--tasks-dir': o.tasksDir = path.resolve(need(i++)); break;
       case '--templates-dir': o.templatesDir = path.resolve(need(i++)); break;
       case '--codex-bin': case '--agent-bin': o.codexBin = need(i++); o.binExplicit = true; break;
@@ -113,7 +116,7 @@ function parseArgs(argv) {
   if (o.dryRun) {
     o.tasksDir = path.join(HERE, 'tests-fixture', 'tasks');
     o.codexBin = path.join(HERE, 'tests-fixture', isAgy ? 'fake-agy.js' : 'fake-codex.js');
-    if (isAgy) o.soBin = path.join(HERE, 'tests-fixture', 'fake-so.js');
+    if (isAgy || o.agent === 'codex') o.soBin = path.join(HERE, 'tests-fixture', 'fake-so.js');
     if (!o.out) o.out = path.join(os.tmpdir(), `tkm-bench-dryrun-${Date.now()}`);
     o.templatesDir = path.join(o.out, '_templates');
     o.allowUnfrozen = true;
@@ -285,6 +288,8 @@ async function runCell(cell, ctx) {
   try {
     // Copy ONLY the auth files into the fresh home; never modify the source account dir.
     const dstAuth = path.join(codexHome, 'auth.json');
+    let srcAuth = null;
+    let origAuthBuf = null;
     if (isAgy) {
       for (const rel of AGY.AGY_AUTH_FILES) {
         const dst = path.join(home, rel);
@@ -307,11 +312,12 @@ async function runCell(cell, ctx) {
       fs.writeFileSync(dstAuth, JSON.stringify(dummy), { mode: 0o600 });
       secrets.push(...L.authSecrets(dummy));
     } else {
-      const srcAuth = path.join(account.codex_home, 'auth.json');
+      srcAuth = path.join(account.codex_home, 'auth.json');
       if (!fs.existsSync(srcAuth)) throw Object.assign(new Error(`missing auth.json in ${account.codex_home}`), { fatal: true });
-      fs.copyFileSync(srcAuth, dstAuth);
+      origAuthBuf = fs.readFileSync(srcAuth);
+      fs.writeFileSync(dstAuth, origAuthBuf, { mode: 0o600 });
       fs.chmodSync(dstAuth, 0o600);
-      secrets.push(...L.authSecrets(JSON.parse(fs.readFileSync(dstAuth, 'utf8'))));
+      secrets.push(...L.authSecrets(JSON.parse(origAuthBuf.toString('utf8'))));
     }
 
     const xdgConfig = path.join(home, '.config');
@@ -358,8 +364,19 @@ async function runCell(cell, ctx) {
     let tkmVersion = null;
     let hookShim = false;
     let tkmdHandle = null;
+    const tkmConfig = cell.tkm_config ? { ...cell.tkm_config } : L.armTkmConfig(arm, ctx.opts.agent, ctx.armsConfig);
     if (ctx.opts.tkmBinDir) {
       const tkmBin = path.join(ctx.opts.tkmBinDir, 'tkm');
+      const cfgLines = [];
+      for (const [key, val] of Object.entries(tkmConfig)) {
+        const r = spawnSync(tkmBin, ['config', 'set', '--global', key, String(val)], { cwd: ws, env: cellEnv, encoding: 'utf8' });
+        cfgLines.push(`$ tkm config set --global ${key} ${String(val)} (exit ${r.status})\n${r.stdout || ''}${r.stderr || ''}`);
+        if (r.status !== 0) {
+          put('tkm-config.txt', cfgLines.join('\n'));
+          throw new Error(`tkm config set --global ${key} ${String(val)} failed: ${r.stderr || r.stdout || `exit ${r.status}`}`);
+        }
+      }
+      if (cfgLines.length) put('tkm-config.txt', cfgLines.join('\n'));
       for (const [feat, enabled] of Object.entries(features)) {
         const r = spawnSync(tkmBin, ['features', enabled ? 'on' : 'off', feat], { cwd: ws, env: cellEnv, encoding: 'utf8' });
         if (r.status !== 0) throw new Error(`tkm features ${enabled ? 'on' : 'off'} ${feat} failed: ${r.stderr}`);
@@ -383,6 +400,16 @@ async function runCell(cell, ctx) {
       }
       tkmdHandle = await startIsolatedTkmd(ctx.opts.tkmBinDir, cellEnv, xdgData, rtDir);
       tkmAvailable = !!tkmdHandle;
+    }
+
+    let autoCompactLimit = null;
+    if (!isAgy) {
+      const codexCfgPath = path.join(codexHome, 'config.toml');
+      if (fs.existsSync(codexCfgPath)) {
+        const cfgText = fs.readFileSync(codexCfgPath, 'utf8');
+        autoCompactLimit = L.parseCodexConfigCompactLimit(cfgText);
+        put('codex-config.toml', cfgText);
+      }
     }
 
     const taskEnv = {};
@@ -411,10 +438,17 @@ async function runCell(cell, ctx) {
     const duration_s = Math.round((Date.now() - t0) / 100) / 10;
 
     if (tkmdHandle) {
-      // agy: tkmd measures context from the transcript after the final Stop hook; give it time before stopping.
-      await new Promise((r) => setTimeout(r, isAgy && !ctx.opts.dryRun ? 4000 : 150));
+      // agy/codex: tkmd measures context from the transcript after the final Stop hook; give it time before stopping.
+      await new Promise((r) => setTimeout(r, !ctx.opts.dryRun && (isAgy || ctx.opts.agent === 'codex') ? 4000 : 150));
       const tkmdErr = await tkmdHandle.stop();
       if (tkmdErr) put('tkmd-stderr.txt', tkmdErr);
+    }
+
+    if (!isAgy && !ctx.opts.dryRun && srcAuth && origAuthBuf) {
+      if (fs.existsSync(dstAuth)) {
+        try { secrets.push(...L.authSecrets(JSON.parse(fs.readFileSync(dstAuth, 'utf8')))); } catch (_) {}
+      }
+      L.syncRefreshedAuth({ srcAuth, dstAuth, origBuf: origAuthBuf });
     }
 
     put('result.jsonl', proc.stdout);
@@ -423,17 +457,19 @@ async function runCell(cell, ctx) {
     const rollouts = isAgy
       ? walk(path.join(home, '.gemini', 'antigravity-cli', 'brain'), (p) => p.endsWith('transcript_full.jsonl')).sort()
       : walk(path.join(codexHome, 'sessions'), (p) => p.endsWith('.jsonl')).sort();
+    const rolloutsText = rollouts.map((f) => fs.readFileSync(f, 'utf8')).join('\n');
     let parsed, usage;
     if (isAgy) {
       const a = AGY.parseAgyOutput(proc.stdout);
       parsed = { num_turns: a.num_turns, is_error: a.is_error, conversation_id: a.conversation_id, status: a.status };
-      usage = a.usage ? AGY.agyUsage(a) : AGY.usageFromTranscript(rollouts.map((f) => fs.readFileSync(f, 'utf8')).join('\n'));
+      usage = a.usage ? AGY.agyUsage(a) : AGY.usageFromTranscript(rolloutsText);
       usage.source = a.usage ? 'agy-json' : 'transcript';
     } else {
       parsed = L.parseCodexJsonl(proc.stdout);
       usage = L.codexUsage(parsed);
     }
-    const transcript = [proc.stdout, ...rollouts.map((f) => fs.readFileSync(f, 'utf8'))].filter(Boolean).join('\n');
+    const codexMetrics = !isAgy ? { ...L.parseCodexCompaction(rolloutsText), auto_compact_limit: autoCompactLimit } : null;
+    const transcript = [proc.stdout, rolloutsText].filter(Boolean).join('\n');
     put('transcript.jsonl', transcript);
 
     const tkmStats = readTokenimumStats(path.join(xdgData, 'tokenimum', 'tokenimum.db'));
@@ -459,12 +495,14 @@ async function runCell(cell, ctx) {
     const grade = L.decideGrade(hid.result, suite.result);
 
     const leak = L.scanLeaks(transcript, task, { benchmarksDir: HERE, templatesDir: ctx.opts.templatesDir, cacheDir: CACHE, cellRoot: root });
-    // agy runs on a subscription login: USD cost is N/A, tokens are the measure.
-    const cost_total_usd = isAgy ? 0 : tkmStats.ledger_cost_usd > 0 ? tkmStats.ledger_cost_usd : L.estimateTokenCostUsd(usage, ctx.opts.model);
+    // agy and codex run on subscription/plan logins: USD cost is N/A, tokens are the measure.
+    const isPlanLogin = isAgy || ctx.opts.agent === 'codex';
+    const cost_total_usd = isPlanLogin ? 0 : tkmStats.ledger_cost_usd > 0 ? tkmStats.ledger_cost_usd : L.estimateTokenCostUsd(usage, ctx.opts.model);
 
     let out = {
       arm,
       features,
+      tkm_config: tkmConfig,
       task: task.id,
       run,
       account: account.name,
@@ -472,7 +510,8 @@ async function runCell(cell, ctx) {
       model: ctx.opts.model,
       tkm_version: tkmVersion,
       hook_shim: hookShim,
-      cost_usd: isAgy ? 'N/A (subscription login)' : undefined,
+      cost_usd: isAgy ? 'N/A (subscription login)' : ctx.opts.agent === 'codex' ? 'N/A (plan login)' : undefined,
+      ...(codexMetrics ? { codex: codexMetrics } : {}),
       conversation_id: parsed.conversation_id,
       frozen: ctx.frozen,
       dry_run: ctx.opts.dryRun,
@@ -512,6 +551,24 @@ async function runCell(cell, ctx) {
   }
 }
 
+function resolveAccounts({ agent, accountsArg, accountsFile, soAccountsDir = SO_ACCOUNTS_DIR, realHome = REAL_HOME, allowSingleAccount = false }) {
+  const isFile = accountsArg && (accountsArg.endsWith('.json') || (accountsFile && fs.existsSync(accountsFile) && fs.statSync(accountsFile).isFile()));
+  if (isFile || !accountsArg) {
+    if (!accountsFile || !fs.existsSync(accountsFile)) die(`accounts file not found: ${accountsFile} (copy accounts.json.example)`);
+    return L.selectAccounts(JSON.parse(fs.readFileSync(accountsFile, 'utf8')), allowSingleAccount);
+  }
+  const accounts = accountsArg.split(',').map((n) => n.trim()).filter(Boolean).map((n) => {
+    const f = path.join(soAccountsDir, `${n}.toml`);
+    if (!fs.existsSync(f)) die(`no so account config for ${n}: ${f}`);
+    const a = AGY.parseAccountToml(fs.readFileSync(f, 'utf8'));
+    if (a.harness !== agent || !a.home) die(`${n}: not a ${agent} account with a home (${f})`);
+    const home = L.expandHome(a.home, realHome);
+    if (agent === 'codex') return { name: n, codex_home: home };
+    return { name: n, home, binary: a.binary ? L.expandHome(a.binary, realHome) : null };
+  });
+  return L.selectAccounts(accounts, allowSingleAccount);
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const armsConfig = opts.armsFile ? JSON.parse(fs.readFileSync(opts.armsFile, 'utf8')) : null;
@@ -524,26 +581,30 @@ async function main() {
 
   let accounts;
   const isAgy = opts.agent === 'agy';
+  const useRounds = isAgy || opts.agent === 'codex';
   if (opts.dryRun && isAgy) {
     accounts = ['agy-d1', 'agy-d2', 'agy-d3', 'agy-d4'].map((name) => ({ name, home: `/tmp/${name}` }));
-  } else if (isAgy) {
-    if (!opts.accountsArg) die('--accounts agy-1,agy-2,... is required for --agent agy');
-    accounts = opts.accountsArg.split(',').map((n) => n.trim()).filter(Boolean).map((n) => {
-      const f = path.join(SO_ACCOUNTS_DIR, `${n}.toml`);
-      if (!fs.existsSync(f)) die(`no so account config for ${n}: ${f}`);
-      const a = AGY.parseAccountToml(fs.readFileSync(f, 'utf8'));
-      if (a.harness !== 'agy' || !a.home) die(`${n}: not an agy account with a home (${f})`);
-      return { name: n, home: a.home, binary: a.binary || null };
-    });
-    accounts = L.selectAccounts(accounts, opts.allowSingleAccount);
+  } else if (opts.dryRun && opts.agent === 'codex') {
+    accounts = [
+      { name: 'dry-acct-a', codex_home: '/tmp/dry-a' },
+      { name: 'dry-acct-b', codex_home: '/tmp/dry-b' },
+    ];
+  } else if (opts.estimate && opts.agent === 'codex' && !opts.accountsArg && !fs.existsSync(opts.accountsFile)) {
+    accounts = [{ name: 'account-a' }, { name: 'account-b' }];
+  } else if (isAgy && !opts.accountsArg) {
+    die('--accounts agy-1,agy-2,... is required for --agent agy');
   } else if (opts.dryRun) {
     accounts = [
       { name: 'dry-acct-a', codex_home: '/tmp/dry-a' },
       { name: 'dry-acct-b', codex_home: '/tmp/dry-b' },
     ];
   } else {
-    if (!fs.existsSync(opts.accountsFile)) die(`accounts file not found: ${opts.accountsFile} (copy accounts.json.example)`);
-    accounts = L.selectAccounts(JSON.parse(fs.readFileSync(opts.accountsFile, 'utf8')), opts.allowSingleAccount);
+    accounts = resolveAccounts({
+      agent: opts.agent,
+      accountsArg: opts.accountsArg,
+      accountsFile: opts.accountsFile,
+      allowSingleAccount: opts.allowSingleAccount,
+    });
   }
 
   if (opts.estimate) {
@@ -553,7 +614,7 @@ async function main() {
     return;
   }
 
-  if (isAgy && !opts.dryRun && !opts.tkmBinDir) die('tkm release binaries not found: pass --tkm-bin-dir <dir with tkm, tkmd, tkm-hook> (v0.1.3 release)');
+  if (useRounds && !opts.dryRun && !opts.tkmBinDir) die('tkm release binaries not found: pass --tkm-bin-dir <dir with tkm, tkmd, tkm-hook>');
   const fz = checkFrozen();
   if (!fz.ok && !opts.allowUnfrozen) {
     console.error(`run.js: refusing to run: ${fz.reason}\n(--allow-unfrozen for development only)`);
@@ -574,12 +635,13 @@ async function main() {
   let guardStopped = false;
   const queue = todo.slice();
   const completed = [];
-  if (isAgy) {
+  if (useRounds) {
+    const pool = isAgy ? 'gemini' : 'default';
     const snapshot = (ns) => {
       const r = spawnSync(opts.soBin, ['account', 'list', '--json'], { encoding: 'utf8', timeout: 60000 });
       let list = [];
       try { list = JSON.parse(r.stdout); } catch (_) { /* leaves every account missing -> guard stops */ }
-      return AGY.accountSnapshot(list, ns);
+      return AGY.accountSnapshot(list, ns, pool);
     };
     const qlog = path.join(opts.out, 'quota.jsonl');
     const logQuota = (rec) => fs.appendFileSync(qlog, JSON.stringify({ at: new Date().toISOString(), ...rec }) + '\n');
@@ -587,9 +649,17 @@ async function main() {
     while (queue.length) {
       const batch = AGY.nextBatch(queue, opts.parallel);
       const bnames = batch.map((c) => c.account.name);
+      round++;
+      const st = fs.statfsSync(opts.out);
+      const dGuard = L.diskGuard(Number(st.bavail) * Number(st.bsize), { minFreeGb: opts.minFreeGb });
+      if (!dGuard.ok) {
+        logQuota({ event: 'guard_stop', reason: 'disk', round, free_gb: dGuard.free_gb, min_free_gb: opts.minFreeGb, reasons: [dGuard.message] });
+        console.error(`DISK GUARD: stopping before round ${round}: ${dGuard.message}`);
+        guardStopped = true;
+        break;
+      }
       const before = snapshot(bnames);
       const guard = AGY.quotaGuard(before, bnames, { minWeeklyPct: opts.minWeeklyPct });
-      round++;
       if (!guard.ok) {
         logQuota({ event: 'guard_stop', round, accounts: bnames, before, reasons: guard.reasons });
         console.error(`QUOTA GUARD: stopping before round ${round}: ${guard.reasons.join('; ')}`);
@@ -639,7 +709,7 @@ async function main() {
     }
   }));
 
-  if (opts.dryRun || isAgy) {
+  if (opts.dryRun || useRounds) {
     const cells = matrix.map((c) => {
       const f = path.join(opts.out, `${c.arm}__${c.task.id}__r${c.run}`, 'cell.json');
       return fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null;
@@ -653,5 +723,5 @@ async function main() {
   process.exit(guardStopped ? 3 : failed ? 1 : 0);
 }
 
-module.exports = { parseArgs, loadTask };
+module.exports = { parseArgs, loadTask, resolveAccounts };
 if (require.main === module) main().catch((e) => { console.error(e.stack || e.message); process.exit(1); });

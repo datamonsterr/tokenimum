@@ -1,0 +1,414 @@
+diff --git a/src/click/_compat.py b/src/click/_compat.py
+index fa8ffd2..8507a50 100644
+--- a/src/click/_compat.py
++++ b/src/click/_compat.py
+@@ -12,7 +12,11 @@ from weakref import WeakKeyDictionary
+
+ CYGWIN = sys.platform.startswith("cygwin")
+ WIN = sys.platform.startswith("win")
+-_ansi_re = re.compile(r"\033\[[;?0-9]*[a-zA-Z]")
++# One CSI escape sequence per the ECMA-48 grammar: parameter bytes (0x30-0x3F),
++# intermediate bytes (0x20-0x2F), then a final byte (0x40-0x7E). Broader than the
++# SGR codes Click emits, so foreign sequences (colon-delimited true-color, mouse
++# reporting) are stripped too.
++_ansi_re = re.compile(r"\033\[[0-?]*[ -/]*[@-~]")
+
+
+ def _make_text_stream(
+diff --git a/src/click/_utils.py b/src/click/_utils.py
+index 05ee2e9..2d4e8f2 100644
+--- a/src/click/_utils.py
++++ b/src/click/_utils.py
+@@ -18,6 +18,15 @@ class Sentinel(enum.Enum):
+     def __repr__(self) -> str:
+         return f"{self.__class__.__name__}.{self.name}"
+
++    def __copy__(self) -> Sentinel:
++        return self
++
++    def __deepcopy__(self, memo: dict[int, t.Any]) -> Sentinel:
++        return self
++
++    def __reduce_ex__(self, protocol: object) -> tuple[t.Any, ...]:
++        return getattr, (self.__class__, self.name)
++
+
+ UNSET: t.Literal[Sentinel.UNSET] = Sentinel.UNSET
+ """Sentinel used to indicate that a value is not set."""
+diff --git a/src/click/core.py b/src/click/core.py
+index eb8207a..9cf05a9 100644
+--- a/src/click/core.py
++++ b/src/click/core.py
+@@ -55,6 +55,10 @@ if t.TYPE_CHECKING:
+ F = t.TypeVar("F", bound="t.Callable[..., t.Any]")
+ V = t.TypeVar("V")
+
++# Reserved storage name of the automatic help option. No user parameter is
++# expected to claim it.
++_HELP_OPTION_STORAGE_NAME = "_click_default_help"
++
+
+ def _complete_visible_commands(
+     ctx: Context, incomplete: str
+@@ -1123,6 +1127,37 @@ class Command:
+                     stacklevel=3,
+                 )
+
++            # Options may deliberately share a storage name to compete for
++            # the same value (feature switches), but an argument sharing a
++            # name silently overwrites the other parameter's value.
++            names_counter = Counter(param.name for param in params)
++            duplicate_names = (
++                name for name, count in names_counter.items() if count > 1
++            )
++
++            for duplicate_name in duplicate_names:
++                sharers = [param for param in params if param.name == duplicate_name]
++
++                if help_option in sharers:
++                    warnings.warn(
++                        (
++                            f"The name {duplicate_name!r} is reserved for the "
++                            "automatic help option. Give the parameter a "
++                            "different name."
++                        ),
++                        stacklevel=3,
++                    )
++                elif any(isinstance(param, Argument) for param in sharers):
++                    warnings.warn(
++                        (
++                            f"The name {duplicate_name!r} is used by an argument "
++                            "and another parameter. They will overwrite each "
++                            "other's value during parsing. Give each parameter "
++                            "a unique name."
++                        ),
++                        stacklevel=3,
++                    )
++
+         return params
+
+     def format_usage(self, ctx: Context, formatter: HelpFormatter) -> None:
+@@ -1164,6 +1199,11 @@ class Command:
+
+         Skipped if :attr:`add_help_option` is ``False``.
+
++        .. versionchanged:: 8.5.0
++            The help option stores its value under the reserved name
++            ``_click_default_help``, so a parameter named ``help`` no
++            longer breaks parsing.
++
+         .. versionchanged:: 8.1.8
+             The help option is now cached to avoid creating it multiple times.
+         """
+@@ -1180,8 +1220,10 @@ class Command:
+             # Avoid circular import.
+             from .decorators import help_option
+
+-            # Apply help_option decorator and pop resulting option
+-            help_option(*help_option_names)(self)
++            # The help option never exposes its value, so it uses a reserved
++            # storage name, keeping it clear of user parameters (like an
++            # argument named "help") that would otherwise clobber its value.
++            help_option(*help_option_names, _HELP_OPTION_STORAGE_NAME)(self)
+             self._help_option = self.params.pop()  # type: ignore[assignment]
+
+         return self._help_option
+diff --git a/src/click/decorators.py b/src/click/decorators.py
+index f908cbc..cc42e5d 100644
+--- a/src/click/decorators.py
++++ b/src/click/decorators.py
+@@ -504,6 +504,7 @@ def version_option(
+
+         nonlocal prog_name
+         nonlocal version
++        nonlocal package_name
+
+         if prog_name is None:
+             prog_name = ctx.find_root().info_name
+@@ -514,10 +515,26 @@ def version_option(
+             try:
+                 version = importlib.metadata.version(package_name)
+             except importlib.metadata.PackageNotFoundError:
+-                raise RuntimeError(
+-                    f"{package_name!r} is not installed. Try passing"
+-                    " 'package_name' instead."
+-                ) from None
++                # The given name didn't match an installed distribution.
++                # Try resolving it as an import (top-level module) name,
++                # e.g. ``PIL`` is provided by the ``Pillow`` distribution.
++                distributions = importlib.metadata.packages_distributions().get(
++                    package_name, []
++                )
++                if len(distributions) == 1:
++                    package_name = distributions[0]
++                    version = importlib.metadata.version(package_name)
++                elif len(distributions) > 1:
++                    raise RuntimeError(
++                        f"{package_name!r} maps to multiple installed"
++                        f" distributions ({', '.join(distributions)})."
++                        " Pass 'package_name' to disambiguate."
++                    ) from None
++                else:
++                    raise RuntimeError(
++                        f"{package_name!r} is not installed. Try passing"
++                        " 'package_name' instead."
++                    ) from None
+
+         if version is None:
+             raise RuntimeError(
+diff --git a/src/click/exceptions.py b/src/click/exceptions.py
+index 68b233b..6272c38 100644
+--- a/src/click/exceptions.py
++++ b/src/click/exceptions.py
+@@ -93,8 +93,12 @@ class UsageError(ClickException):
+             self.ctx is not None
+             and self.ctx.command.get_help_option(self.ctx) is not None
+         ):
++            help_names = self.ctx.command.get_help_option_names(self.ctx)
++            # Pick the longest name (like ``--help`` over ``-h``) for
++            # readability in error messages.
+             hint = _("Try '{command} {option}' for help.").format(
+-                command=self.ctx.command_path, option=self.ctx.help_option_names[0]
++                command=self.ctx.command_path,
++                option=max(help_names, key=len),
+             )
+             hint = f"{hint}\n"
+         if self.ctx is not None:
+diff --git a/src/click/formatting.py b/src/click/formatting.py
+index 0c92d15..c4aa2de 100644
+--- a/src/click/formatting.py
++++ b/src/click/formatting.py
+@@ -169,6 +169,14 @@ class HelpFormatter:
+         usage_prefix = f"{prefix:>{self.current_indent}}{prog} "
+         text_width = self.width - self.current_indent
+
++        if not args:
++            # Without args, the prefix's trailing space and the wrap_text
++            # call that would normally place args on the line are both
++            # unnecessary. Emit just the prefix line.
++            self.write(usage_prefix.rstrip(" "))
++            self.write("\n")
++            return
++
+         if text_width >= (term_len(usage_prefix) + 20):
+             # The arguments will fit to the right of the prefix.
+             indent = " " * term_len(usage_prefix)
+diff --git a/src/click/parser.py b/src/click/parser.py
+index 44002c0..4fcbf7c 100644
+--- a/src/click/parser.py
++++ b/src/click/parser.py
+@@ -85,6 +85,11 @@ def _unpack_args(
+         elif nargs > 1:
+             x: list[str | T_UNSET] = [_fetch(args) for _ in range(nargs)]
+
++            # If we're reversed, we're pulling in the arguments in reverse,
++            # so we need to turn them around.
++            if spos is not None:
++                x.reverse()
++
+             rv.append(tuple(x))
+         elif nargs < 0:
+             if spos is not None:
+diff --git a/src/click/shell_completion.py b/src/click/shell_completion.py
+index 81355de..8a2668b 100644
+--- a/src/click/shell_completion.py
++++ b/src/click/shell_completion.py
+@@ -464,7 +464,21 @@ class ZshComplete(ShellComplete):
+         return args, incomplete
+
+     def format_completion(self, item: CompletionItem[str]) -> str:
+-        return f"{item.type}\n{item.value}\n{item.help or '_'}"
++        help_ = item.help or "_"
++        # The zsh completion script uses `_describe` on items with help
++        # texts (which splits the item help from the item value at the
++        # first unescaped colon) and `compadd` on items without help
++        # text (which uses the item value as-is and does not support
++        # colon escaping).  So escape colons in the item value if and
++        # only if the item help is not the sentinel "_" value, as used
++        # by the completion script.
++        #
++        # (The zsh completion script is potentially widely deployed, and
++        # thus harder to fix than this method.)
++        #
++        # See issue #1812 and issue #2703 for further context.
++        value = item.value.replace(":", r"\:") if help_ != "_" else item.value
++        return f"{item.type}\n{value}\n{help_}"
+
+
+ class FishComplete(ShellComplete):
+diff --git a/src/click/termui.py b/src/click/termui.py
+index f9d825f..8fe0085 100644
+--- a/src/click/termui.py
++++ b/src/click/termui.py
+@@ -262,7 +262,7 @@ def prompt(
+             value = prompt_func(prompt)
+             if value:
+                 break
+-            elif default:
++            elif default is not None:
+                 # Defaults of any type are accepted and round trip through
+                 # value_proc like typed input, so the annotation is only
+                 # accurate for typed input.
+diff --git a/src/click/testing.py b/src/click/testing.py
+index 2519a6c..cc123d4 100644
+--- a/src/click/testing.py
++++ b/src/click/testing.py
+@@ -4,6 +4,7 @@ import collections.abc as cabc
+ import contextlib
+ import io
+ import os
++import pdb
+ import shlex
+ import sys
+ import tempfile
+@@ -514,12 +515,52 @@ class CliRunner:
+         old__getchar_func = termui._getchar
+         old_should_strip_ansi = utils.should_strip_ansi  # type: ignore
+         old__compat_should_strip_ansi = _compat.should_strip_ansi
++        old_pdb_init = pdb.Pdb.__init__
+         termui.visible_prompt_func = visible_input
+         termui.hidden_prompt_func = hidden_input
+         termui._getchar = _getchar
+         utils.should_strip_ansi = should_strip_ansi  # type: ignore
+         _compat.should_strip_ansi = should_strip_ansi
+
++        def _patched_pdb_init(
++            self: pdb.Pdb,
++            completekey: str = "tab",
++            stdin: t.IO[str] | None = None,
++            stdout: t.IO[str] | None = None,
++            **kwargs: t.Any,
++        ) -> None:
++            """Default ``pdb.Pdb`` to real terminal streams during
++            ``CliRunner`` isolation.
++
++            Without this patch, ``pdb.Pdb.__init__`` inherits from
++            ``cmd.Cmd`` which falls back to ``sys.stdin``/``sys.stdout``
++            when no explicit streams are provided. During isolation
++            those are ``BytesIO``-backed wrappers, so the debugger
++            reads from an empty buffer and writes to captured output,
++            making interactive debugging impossible.
++
++            By defaulting to ``sys.__stdin__``/``sys.__stdout__`` (the
++            original terminal streams Python preserves regardless of
++            redirection), debuggers can interact with the user while
++            ``click.echo`` output is still captured normally.
++
++            This covers ``pdb.set_trace()``, ``breakpoint()``,
++            ``pdb.post_mortem()``, and debuggers that subclass
++            ``pdb.Pdb`` (ipdb, pdbpp). Explicit ``stdin``/``stdout``
++            arguments are honored and not overridden. Debuggers that
++            do not subclass ``pdb.Pdb`` (pudb, debugpy) are not
++            covered.
++            """
++            if stdin is None:
++                stdin = sys.__stdin__
++            if stdout is None:
++                stdout = sys.__stdout__
++            old_pdb_init(
++                self, completekey=completekey, stdin=stdin, stdout=stdout, **kwargs
++            )
++
++        pdb.Pdb.__init__ = _patched_pdb_init  # type: ignore[assignment]
++
+         old_env = {}
+         try:
+             for key, value in env.items():
+@@ -550,6 +591,7 @@ class CliRunner:
+             utils.should_strip_ansi = old_should_strip_ansi  # type: ignore
+             _compat.should_strip_ansi = old__compat_should_strip_ansi
+             formatting.FORCED_WIDTH = old_forced_width
++            pdb.Pdb.__init__ = old_pdb_init  # type: ignore[method-assign]
+
+     def invoke(
+         self,
+diff --git a/src/click/types.py b/src/click/types.py
+index f6ac8d2..b6e98a9 100644
+--- a/src/click/types.py
++++ b/src/click/types.py
+@@ -569,7 +569,7 @@ class DateTime(ParamType[datetime]):
+         if isinstance(value, datetime):
+             return value
+
+-        for format in reversed(self.formats):
++        for format in self.formats:
+             converted = self._try_to_convert_date(value, format)
+
+             if converted is not None:
+diff --git a/src/click/utils.py b/src/click/utils.py
+index b529eb0..617ff5e 100644
+--- a/src/click/utils.py
++++ b/src/click/utils.py
+@@ -64,51 +64,39 @@ def _make_default_short_help(help: str, max_length: int = 45) -> str:
+
+     :meta private:
+     """
+-    # Consider only the first paragraph.
+-    paragraph_end = help.find("\n\n")
++    # Consider only the first paragraph and collapse newlines, tabs and spaces.
++    words = help.partition("\n\n")[0].split()
+
+-    if paragraph_end != -1:
+-        help = help[:paragraph_end]
+-
+-    # Collapse newlines, tabs, and spaces.
+-    words = help.split()
++    # The first paragraph started with a "no rewrap" marker, ignore it.
++    if words and words[0] == "\b":
++        words = words[1:]
+
+     if not words:
+         return ""
+
+-    # The first paragraph started with a "no rewrap" marker, ignore it.
+-    if words[0] == "\b":
+-        words = words[1:]
+-
+-    total_length = 0
+     last_index = len(words) - 1
+
++    # A period ends a sentence when it closes the text, or when the next word
++    # does not start in lowercase. A lowercase word continues the sentence, so
++    # the period belongs to an abbreviation such as "vs.".
+     for i, word in enumerate(words):
+-        total_length += len(word) + (i > 0)
+-
+-        if total_length > max_length:  # too long, truncate
++        if word.endswith(".") and (i == last_index or not words[i + 1][0].islower()):
++            words = words[: i + 1]
+             break
+
+-        if word[-1] == ".":  # sentence end, truncate without "..."
+-            return " ".join(words[: i + 1])
+-
+-        if total_length == max_length and i != last_index:
+-            break  # not at sentence end, truncate with "..."
+-    else:
+-        return " ".join(words)  # no truncation needed
++    text = " ".join(words)
+
+-    # Account for the length of the suffix.
+-    total_length += len("...")
++    if len(text) <= max_length:
++        return text
+
+-    # remove words until the length is short enough
+-    while i > 0:
+-        total_length -= len(words[i]) + (i > 0)
+-
+-        if total_length <= max_length:
+-            break
++    # The suffix alone does not fit, and shorten() rejects such a width.
++    if max_length < len("..."):
++        return "..."
+
+-        i -= 1
++    # Imported late to keep the import footprint small.
++    import textwrap
+
+-    return " ".join(words[:i]) + "..."
++    # Do not split hyphenated words.
++    return textwrap.shorten(text, max_length, placeholder="...", break_on_hyphens=False)
+
+
+ class _LazyFile:
