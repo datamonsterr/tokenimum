@@ -133,6 +133,7 @@ fn read_context(
                     model: None,
                     usage_by_model: BTreeMap::new(),
                     usage: Usage::default(),
+                    ..Turn::default()
                 });
             }
             "assistant" => {

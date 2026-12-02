@@ -209,6 +209,9 @@ pub struct Turn {
     pub usage_by_model: BTreeMap<String, Usage>,
     /// Aggregate token counts for the turn.
     pub usage: Usage,
+    /// Token counts of the last model call in the turn, when tracked by the reader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_call_usage: Option<Usage>,
 }
 
 /// A normalized session produced by a host log reader (SPEC 6.4).
