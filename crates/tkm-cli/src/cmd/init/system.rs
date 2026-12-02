@@ -9,6 +9,10 @@ use std::time::{Duration, Instant};
 use super::state::{self, ServiceRecord};
 use crate::{ctx::Ctx, error::CliError};
 
+/// Longest `tkm init` waits for a freshly spawned tkmd to open both sockets.
+#[cfg(unix)]
+const READY_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub(crate) fn command(ctx: &Ctx<'_>, program: &Path) -> Command {
     let mut command = Command::new(program);
     command
@@ -216,9 +220,21 @@ pub(crate) fn start(ctx: &mut Ctx<'_>, service: &mut ServiceRecord) -> Result<()
         child.process_group(0);
     }
     match child.spawn() {
-        Ok(child) => {
+        Ok(mut child) => {
             service.detached = true;
             service.start_failed = false;
+            // tkmd binds the hook and monitor sockets in sequence; wait so the next command
+            // does not observe a half-started daemon. Never fail init over this.
+            #[cfg(unix)]
+            if !crate::daemon::wait_ready(&ctx.paths, READY_LIMIT, || {
+                child.try_wait().is_ok_and(|status| status.is_none())
+            }) {
+                writeln!(
+                    ctx.stderr,
+                    "warn daemon: not ready after {} s; run `tkm doctor` shortly",
+                    READY_LIMIT.as_secs()
+                )?;
+            }
             drop(child);
         }
         Err(_) => writeln!(ctx.stderr, "warn daemon: detached tkmd could not start")?,

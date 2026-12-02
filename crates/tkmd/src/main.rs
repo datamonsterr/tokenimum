@@ -231,6 +231,16 @@ async fn main() -> ExitCode {
         }
     });
 
+    // Bind the monitor listener first: a client that sees the hook socket (the readiness
+    // signal) then always finds the monitor socket too. Only the daemon-lock holder reaches
+    // here, so a leftover monitor file is stale. Its accept loop starts after the hook bind.
+    let monitor = match Monitor::bind(&daemon).await {
+        Ok(monitor) => Some(monitor),
+        Err(error) => {
+            daemon.log_error(&format!("monitor socket: {error}"));
+            None
+        }
+    };
     let server = match Server::bind_locked(daemon.clone(), lock).await {
         Ok(Bind::Bound(server)) => server,
         Ok(Bind::AlreadyRunning) => return ExitCode::SUCCESS,
@@ -240,11 +250,8 @@ async fn main() -> ExitCode {
         }
     };
     daemon.start_workers();
-    match Monitor::bind(&daemon).await {
-        Ok(monitor) => {
-            tokio::spawn(monitor.run(daemon.clone()));
-        }
-        Err(error) => daemon.log_error(&format!("monitor socket: {error}")),
+    if let Some(monitor) = monitor {
+        tokio::spawn(monitor.run(daemon.clone()));
     }
     let web_config = tkm_config::config::load(&tkm_config::config::LoadInputs {
         global_path: paths.global_config.clone(),
