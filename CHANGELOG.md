@@ -5,6 +5,11 @@ All notable changes to `tokenimum` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.4] - 2026-12-02
+
+### Fixed
+- **agy 1.5.x hook events (#69, closes #68):** `tkm-hook` and the agy adapter read the event name from `hookEventName`, which agy 1.5.21 sends as a common field. Before this, every agy hook event was dropped.
+
 ## [0.1.3] - 2026-12-02
 
 ### Fixed
