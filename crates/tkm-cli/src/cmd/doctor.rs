@@ -98,10 +98,11 @@ pub fn run(ctx: &mut Ctx<'_>, args: &DoctorArgs) -> Result<ExitCode, CliError> {
                 let store = daemon::open_db_for_write(&ctx.paths)?;
                 let mut health = std::collections::HashMap::new();
                 for record in &records {
-                    match installed(ctx, &registry, connection, record) {
-                        Ok(healthy) => {
+                    let fallback = store.host_fold_only(record.host).unwrap_or(false);
+                    match installed(ctx, &registry, connection, record, fallback) {
+                        Ok((healthy, hooks_present)) => {
                             failed |= !healthy;
-                            if state::metadata(record)?.mode == "fold-only" {
+                            if state::metadata(record)?.mode == "fold-only" && !hooks_present {
                                 continue;
                             }
                             health
@@ -175,17 +176,40 @@ fn installed(
     registry: &AdapterRegistry,
     connection: &rusqlite::Connection,
     record: &InstallRecord,
-) -> Result<bool, CliError> {
+    fallback: bool,
+) -> Result<(bool, bool), CliError> {
     let metadata = state::metadata(record)?;
     let host = record.host.as_str();
     let mut healthy = true;
-    if metadata.mode == "fold-only" {
-        line(
-            ctx,
-            "ok",
-            &format!("{host} hooks"),
-            "fold-only (live hooks disabled)",
-        )?;
+    let fold_only = metadata.mode == "fold-only";
+    let hooks = match registry
+        .get(record.host)
+        .install(&state::context(&record.agent_home, true))
+    {
+        Ok(report) => Ok(report.changed_files.is_empty()),
+        Err(error) => Err(state::adapter_error(error).to_string()),
+    };
+    let hooks_present = fold_only && matches!(hooks, Ok(true));
+    if fold_only {
+        if hooks_present {
+            line(
+                ctx,
+                "warn",
+                &format!("{host} hooks"),
+                if fallback {
+                    "present (cleared fold-only fallback) but the install record is fold-only; run tkm init to switch to hooks"
+                } else {
+                    "present but the install record is fold-only; run tkm init to switch to hooks"
+                },
+            )?;
+        } else {
+            line(
+                ctx,
+                "ok",
+                &format!("{host} hooks"),
+                "fold-only (live hooks disabled)",
+            )?;
+        }
         for repo in &metadata.instructions_repos {
             if let Some(file) = instructions::instructions_file(record.host) {
                 let text = std::fs::read_to_string(repo.join(file)).unwrap_or_default();
@@ -201,31 +225,25 @@ fn installed(
             }
         }
     } else {
-        match registry
-            .get(record.host)
-            .install(&state::context(&record.agent_home, true))
-        {
-            Ok(report) => {
-                let present = report.changed_files.is_empty();
+        match hooks {
+            Ok(present) => {
+                let detail = if !present {
+                    "missing or outdated entries; run tkm init"
+                } else if fallback {
+                    "present (cleared fold-only fallback)"
+                } else {
+                    "present"
+                };
                 line(
                     ctx,
                     if present { "ok" } else { "fail" },
                     &format!("{host} hooks"),
-                    if present {
-                        "present"
-                    } else {
-                        "missing or outdated entries; run tkm init"
-                    },
+                    detail,
                 )?;
                 healthy &= present;
             }
-            Err(error) => {
-                line(
-                    ctx,
-                    "fail",
-                    &format!("{host} hooks"),
-                    &state::adapter_error(error).to_string(),
-                )?;
+            Err(message) => {
+                line(ctx, "fail", &format!("{host} hooks"), &message)?;
                 healthy = false;
             }
         }
@@ -294,7 +312,7 @@ fn installed(
         healthy &= ok;
     }
     events(ctx, connection, record)?;
-    Ok(healthy)
+    Ok((healthy, hooks_present))
 }
 
 fn events(

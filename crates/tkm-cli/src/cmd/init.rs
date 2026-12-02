@@ -32,6 +32,8 @@ struct Target {
     report: InstallReport,
     repo: Option<PathBuf>,
     adapter_changed: bool,
+    /// Owner-managed wrapped hook entries stay because fold-only never removes them.
+    wrapped_left: bool,
     account: bool,
 }
 
@@ -306,6 +308,23 @@ fn select(ctx: &Ctx<'_>, args: &InitArgs) -> Result<Vec<(Host, PathBuf)>, CliErr
 }
 
 /// Doctor-persisted fold-only fallback; absent database means none recorded.
+const WRAPPED_NOTE: &str = "wrapped hooks left in place";
+
+/// Whether the install record says tokenimum wrote hooks (or a shim) for this home.
+fn recorded_adapter(ctx: &Ctx<'_>, host: Host, home: &std::path::Path) -> Result<bool, CliError> {
+    if !ctx.paths.db.exists() {
+        return Ok(false);
+    }
+    let store = tkm_store::Store::from_read_only_connection(daemon::open_db(&ctx.paths)?)
+        .map_err(state::failure)?;
+    Ok(
+        match store.get_install(host, home).map_err(state::failure)? {
+            Some(record) => state::metadata(&record)?.adapter,
+            None => false,
+        },
+    )
+}
+
 fn stored_fallback(ctx: &Ctx<'_>, host: Host) -> Result<bool, CliError> {
     if !ctx.paths.db.exists() {
         return Ok(false);
@@ -329,7 +348,33 @@ fn target(
     let repo = (mode == IntegrationMode::FoldOnly && ctx.repo.how != IdentitySource::Dir)
         .then(|| ctx.repo.root.clone());
     let mut adapter_changed = false;
+    let mut wrapped_left = false;
     if mode == IntegrationMode::FoldOnly {
+        if recorded_adapter(ctx, host, &home)? {
+            // Mirrors the removal `apply` performs, so the plan lists every hook file it touches.
+            let removal = registry
+                .get(host)
+                .uninstall(&state::context(&home, true))
+                .map_err(state::adapter_error)?;
+            wrapped_left = removal
+                .instructions
+                .iter()
+                .any(|line| line.contains(WRAPPED_NOTE));
+            for path in &removal.changed_files {
+                report.instructions.push(format!(
+                    "hooks: remove plain tokenimum entries from {}",
+                    path.display()
+                ));
+            }
+            report.instructions.extend(
+                removal
+                    .instructions
+                    .iter()
+                    .filter(|line| line.contains(WRAPPED_NOTE))
+                    .cloned(),
+            );
+            state::extend_paths(&mut report.changed_files, removal.changed_files);
+        }
         if let Some(repo) = &repo {
             merge(
                 &mut report,
@@ -378,6 +423,7 @@ fn target(
         report,
         repo,
         adapter_changed,
+        wrapped_left,
         account: false,
     })
 }
@@ -402,6 +448,9 @@ fn install_target(
                 target.host.as_str(),
                 target.home.display()
             )?;
+            if target.wrapped_left {
+                writeln!(ctx.stdout, "{}: {WRAPPED_NOTE}", target.host.as_str())?;
+            }
             installed.push(record);
             Ok(if target.report.changed_files.is_empty() {
                 tkm_integrations::superorchestrator::InstallOutcome::AlreadyPresent

@@ -60,7 +60,10 @@ pub(super) fn install(context: &InstallContext) -> Result<InstallReport, Adapter
 
 pub(super) fn uninstall(context: &InstallContext) -> Result<InstallReport, AdapterError> {
     let (root, path) = target_paths(context);
-    let mut report = crate::writer::uninstall_member(&root, &path, "tokenimum", context.dry_run)?;
-    report.instructions.clear();
+    let mut report =
+        crate::writer::uninstall_hook_section(&root, &path, "tokenimum", "agy", context.dry_run)?;
+    report
+        .instructions
+        .retain(|line| line.contains("wrapped hooks"));
     Ok(report)
 }
