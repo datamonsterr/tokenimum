@@ -41,7 +41,7 @@ pub fn run(ctx: &mut Ctx<'_>, args: &DoctorArgs) -> Result<ExitCode, CliError> {
                 .map_err(|_| CliError::Usage(format!("unknown probe host: {host}")))
         })
         .transpose()?;
-    match daemon::probe(&ctx.paths) {
+    match daemon::probe_settled(&ctx.paths, std::time::Duration::from_secs(2)) {
         DaemonState::Running { version, .. } => line(
             ctx,
             "ok",

@@ -90,6 +90,66 @@ fn probe_socket(socket: &Path) -> DaemonState {
     }
 }
 
+/// Whether the daemon's hook socket currently accepts a connection.
+#[must_use]
+#[cfg(unix)]
+pub fn hook_socket_accepts(paths: &Paths) -> bool {
+    std::os::unix::net::UnixStream::connect(&paths.socket).is_ok()
+}
+
+/// Poll until both daemon sockets are usable, the daemon is gone, or `limit` expires.
+///
+/// `alive` reports whether the process we started can still come up; once it is false the
+/// sockets get one final check. Returns whether the daemon is fully ready.
+#[must_use]
+#[cfg(unix)]
+pub fn wait_ready(paths: &Paths, limit: Duration, mut alive: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        let running = alive();
+        if hook_socket_accepts(paths) && matches!(probe(paths), DaemonState::Running { .. }) {
+            return true;
+        }
+        if !running || std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// [`probe`], but tolerates a half-started daemon.
+///
+/// While the hook socket accepts connections and the monitor socket file does not exist yet,
+/// the probe is retried for up to `grace`; a monitor that stays missing is reported as such.
+#[must_use]
+#[cfg(unix)]
+pub fn probe_settled(paths: &Paths, grace: Duration) -> DaemonState {
+    let monitor = paths.socket.with_file_name(MONITOR_SOCKET_NAME);
+    let deadline = std::time::Instant::now() + grace;
+    loop {
+        let state = probe(paths);
+        if matches!(state, DaemonState::Running { .. })
+            || monitor.exists()
+            || !hook_socket_accepts(paths)
+        {
+            return state;
+        }
+        if std::time::Instant::now() >= deadline {
+            return DaemonState::Down {
+                reason: format!("monitor socket missing after {}s", grace.as_secs()),
+            };
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Without Unix sockets the daemon is never ready.
+#[must_use]
+#[cfg(not(unix))]
+pub fn probe_settled(paths: &Paths, _grace: std::time::Duration) -> DaemonState {
+    probe(paths)
+}
+
 /// Report monitor unavailability on platforms without Unix-domain sockets.
 #[must_use]
 #[cfg(not(unix))]

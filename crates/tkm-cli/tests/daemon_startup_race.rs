@@ -42,7 +42,7 @@ fn detached_fixture(daemon_lifetime_secs: u32) -> Fixture {
     let fixture = Fixture::new();
     std::fs::remove_file(fixture.bin.join("systemctl")).unwrap();
     std::fs::remove_file(fixture.bin.join("launchctl")).unwrap();
-    fixture.script("tkmd", &format!("exec sleep {daemon_lifetime_secs}\n"));
+    fixture.script("tkmd", &format!("exec /bin/sleep {daemon_lifetime_secs}\n"));
     fixture
 }
 
@@ -54,7 +54,10 @@ fn init_waits_for_the_monitor_socket() {
     let started = Instant::now();
     let output = fixture.run(&["init", "--yes", "--only", "claude"]);
     assert!(output.status.success(), "{output:?}");
-    assert!(started.elapsed() >= Duration::from_millis(1400), "{output:?}");
+    assert!(
+        started.elapsed() >= Duration::from_millis(1400),
+        "{output:?}"
+    );
     let report = stdout(&output);
     assert!(!report.contains("fail daemon"), "{report}");
     assert!(
@@ -92,7 +95,10 @@ fn doctor_reports_a_monitor_socket_that_stays_missing() {
     let _main = bind_main(&fixture);
     let started = Instant::now();
     let output = fixture.run(&["doctor"]);
-    assert!(started.elapsed() >= Duration::from_millis(1900), "{output:?}");
+    assert!(
+        started.elapsed() >= Duration::from_millis(1900),
+        "{output:?}"
+    );
     assert!(
         stdout(&output).contains("fail daemon: monitor socket missing after 2s"),
         "{output:?}"
