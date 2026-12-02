@@ -322,3 +322,25 @@ fn init_without_a_service_manager_records_no_marker() {
     assert!(output.status.success(), "{output:?}");
     assert!(!fixture.paths.data_dir.join("service.json").exists());
 }
+
+#[test]
+fn init_refreshes_a_stale_skill_in_hooks_mode_and_leaves_a_current_one() {
+    let fixture = Fixture::new();
+    fixture.init();
+    let path = fixture.home.join(".claude/skills/tokenimum/SKILL.md");
+    let current = std::fs::read_to_string(&path).unwrap();
+    let version = format!("version={} ", env!("CARGO_PKG_VERSION"));
+    // Version-only difference: the body is current, so init writes nothing.
+    let restamped = current.replace(&version, "version=0.0.1 ");
+    std::fs::write(&path, &restamped).unwrap();
+    let output = fixture.run(&["init", "--yes", "--only", "claude"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), restamped);
+    // Changed body: refreshed in the same run, hooks stay installed.
+    std::fs::write(&path, format!("{restamped}- `tkm old`: removed.\n")).unwrap();
+    let output = fixture.run(&["init", "--yes", "--only", "claude"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), current);
+    let settings = std::fs::read_to_string(fixture.home.join(".claude/settings.json")).unwrap();
+    assert!(settings.contains("tkm-hook"), "{settings}");
+}
