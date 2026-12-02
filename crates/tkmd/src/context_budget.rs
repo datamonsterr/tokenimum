@@ -1281,7 +1281,10 @@ mod tests {
         );
 
         let readonly = json!({"command": "cargo test --workspace"});
-        assert!(extract_codex_edited_paths("Bash", &readonly, Some(cwd)).is_empty());
+        assert_eq!(
+            extract_codex_edited_paths("Bash", &readonly, Some(cwd)),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -1330,7 +1333,7 @@ mod tests {
         tracker.record_failing_call("cargo test");
         assert_eq!(tracker.failing_calls, vec!["cargo test"]);
         tracker.clear_failing_call("cargo test");
-        assert!(tracker.failing_calls.is_empty());
+        assert_eq!(tracker.failing_calls, Vec::<String>::new());
 
         for i in 0..(MAX_KEY_PATHS + 5) {
             tracker.record_path(Path::new(&format!("src/f{i}.rs")));
