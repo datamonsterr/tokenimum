@@ -118,3 +118,53 @@ fn ownership_rule_accepts_plain_and_wrapped_forms_only() {
     let exec = json!({"command":"/x/agent-hook","args":["tokenimum","--host","claude","--event","prompt"]});
     assert!(writer::owns_handler(&exec, "claude"));
 }
+
+#[test]
+fn uninstall_never_removes_wrapped_entries() {
+    for (adapter, relative, fixture) in [
+        (
+            &ClaudeAdapter::new() as &dyn HostAdapter,
+            "settings.json",
+            CLAUDE,
+        ),
+        (&CodexAdapter::new(), "hooks.json", CODEX),
+        (&AgyAdapter::new(), "config/hooks.json", AGY),
+    ] {
+        let (home, path) = Home::with(relative, Some(fixture));
+        let dry = adapter.uninstall(&home.context(true)).unwrap();
+        assert!(dry.changed_files.is_empty(), "{dry:?}");
+        assert!(
+            dry.instructions
+                .iter()
+                .any(|line| line.contains("wrapped hooks left in place")),
+            "{dry:?}"
+        );
+        let report = adapter.uninstall(&home.context(false)).unwrap();
+        assert!(report.changed_files.is_empty(), "{report:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), fixture);
+    }
+}
+
+#[test]
+fn uninstall_removes_plain_entries_but_keeps_wrapped_ones() {
+    let mixed = json!({"hooks": {
+        "Stop": [
+            {"hooks": [{"type":"command","command":"/x/agent-hook tokenimum --host claude --event turn_end"}]},
+            {"hooks": [{"type":"command","command":"tkm-hook","args":["--host","claude","--event","turn_end"]}]}
+        ],
+        "SessionEnd": [
+            {"hooks": [{"type":"command","command":"tkm-hook","args":["--host","claude","--event","session_end"]}]}
+        ]
+    }});
+    let (home, path) = Home::with("settings.json", Some(&mixed.to_string()));
+    let report = ClaudeAdapter::new().uninstall(&home.context(true)).unwrap();
+    assert_eq!(report.changed_files, vec![path.clone()]);
+    ClaudeAdapter::new()
+        .uninstall(&home.context(false))
+        .unwrap();
+    let value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(value["hooks"]["Stop"].as_array().unwrap().len(), 1);
+    assert_eq!(value["hooks"]["Stop"][0], mixed["hooks"]["Stop"][0]);
+    assert!(value["hooks"].get("SessionEnd").is_none());
+}
