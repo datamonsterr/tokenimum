@@ -24,6 +24,48 @@ pub(crate) fn binary(path: &OsStr, name: &str) -> Option<PathBuf> {
             }
         })
 }
+
+pub(crate) fn so_binary(path: &OsStr) -> Option<PathBuf> {
+    binary(path, "so").or_else(|| binary(path, "superorchestrator"))
+}
+
+#[cfg(all(test, unix))]
+mod so_binary_tests {
+    use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    fn executable(dir: &std::path::Path, name: &str) -> std::io::Result<PathBuf> {
+        let path = dir.join(name);
+        fs::write(&path, "")?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+        Ok(path)
+    }
+
+    #[test]
+    fn prefers_so_binary() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let so = executable(dir.path(), "so")?;
+        executable(dir.path(), "superorchestrator")?;
+        assert_eq!(so_binary(dir.path().as_os_str()), Some(so));
+        Ok(())
+    }
+
+    #[test]
+    fn falls_back_to_legacy_binary() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let legacy = executable(dir.path(), "superorchestrator")?;
+        assert_eq!(so_binary(dir.path().as_os_str()), Some(legacy));
+        Ok(())
+    }
+
+    #[test]
+    fn returns_none_without_either_binary() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        assert_eq!(so_binary(dir.path().as_os_str()), None);
+        Ok(())
+    }
+}
+
 const MAX_OUTPUT: u64 = 1024 * 1024;
 
 pub(crate) fn kill_group(child: &mut std::process::Child) {

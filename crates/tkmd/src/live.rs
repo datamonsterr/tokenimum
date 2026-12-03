@@ -626,7 +626,7 @@ mod tests {
         use tkm_proto::{EventKind, PROTOCOL_VERSION, Request};
         for succeeds in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let binary = dir.path().join("superorchestrator");
+            let binary = dir.path().join("so");
             let log = dir.path().join("rpc");
             let marker = dir.path().join("marker");
             let mcp = if succeeds {

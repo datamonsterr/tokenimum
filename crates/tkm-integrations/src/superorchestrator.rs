@@ -34,6 +34,81 @@ pub struct AccountHome {
     /// Whether account is enabled.
     pub enabled: bool,
 }
+
+/// Resolves the SO config directory, falling back to an existing legacy directory.
+#[must_use]
+pub fn config_dir(env: &BTreeMap<String, String>, home: &Path) -> PathBuf {
+    if let Some(path) = env.get("SO_CONFIG_DIR") {
+        return PathBuf::from(path);
+    }
+    let current = env
+        .get("XDG_CONFIG_HOME")
+        .map_or_else(|| home.join(".config"), PathBuf::from)
+        .join("so");
+    if current.is_dir() {
+        return current;
+    }
+    if let Some(path) = env.get("SUPERORCHESTRATOR_CONFIG_DIR") {
+        return PathBuf::from(path);
+    }
+    let legacy = env
+        .get("XDG_CONFIG_HOME")
+        .map_or_else(|| home.join(".config"), PathBuf::from)
+        .join("superorchestrator");
+    if legacy.is_dir() { legacy } else { current }
+}
+
+#[cfg(test)]
+mod config_dir_tests {
+    use super::*;
+
+    #[test]
+    fn prefers_so_config_dir_then_xdg_so() {
+        let home = tempfile::tempdir().unwrap();
+        let xdg = home.path().join("xdg");
+        let so = xdg.join("so");
+        fs::create_dir_all(&so).unwrap();
+        let legacy = xdg.join("superorchestrator");
+        fs::create_dir_all(&legacy).unwrap();
+        let env = BTreeMap::from([
+            ("XDG_CONFIG_HOME".into(), xdg.display().to_string()),
+            (
+                "SUPERORCHESTRATOR_CONFIG_DIR".into(),
+                legacy.display().to_string(),
+            ),
+        ]);
+        assert_eq!(config_dir(&env, home.path()), so);
+        let override_dir = home.path().join("override");
+        assert_eq!(
+            config_dir(
+                &BTreeMap::from([("SO_CONFIG_DIR".into(), override_dir.display().to_string())]),
+                home.path()
+            ),
+            override_dir
+        );
+    }
+
+    #[test]
+    fn falls_back_to_legacy_config_dir() {
+        let home = tempfile::tempdir().unwrap();
+        let legacy = home.path().join(".config/superorchestrator");
+        fs::create_dir_all(&legacy).unwrap();
+        let env = BTreeMap::from([(
+            "SUPERORCHESTRATOR_CONFIG_DIR".into(),
+            legacy.display().to_string(),
+        )]);
+        assert_eq!(config_dir(&env, home.path()), legacy);
+    }
+
+    #[test]
+    fn defaults_to_so_config_path_without_existing_config() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(
+            config_dir(&BTreeMap::new(), home.path()),
+            home.path().join(".config/so")
+        );
+    }
+}
 /// Reads supported fields from account TOML files, ignoring malformed files.
 #[must_use]
 pub fn account_homes(config_dir: &Path) -> Vec<AccountHome> {
@@ -175,7 +250,10 @@ impl RunDetector {
                 .cloned()
                 .map(Secret),
             socket: env.get("SUPERORCHESTRATOR_SOCKET").cloned(),
-            config_dir: env.get("SUPERORCHESTRATOR_CONFIG_DIR").cloned(),
+            config_dir: env
+                .get("SO_CONFIG_DIR")
+                .or_else(|| env.get("SUPERORCHESTRATOR_CONFIG_DIR"))
+                .cloned(),
         })
     }
     /// Refreshes the run cache no more than once per thirty seconds.
@@ -196,7 +274,7 @@ impl RunDetector {
         }
         cache.0 = Some(now);
         drop(cache);
-        let bin = process::binary(path, "superorchestrator")
+        let bin = process::so_binary(path)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "binary missing"))?;
         let mut cmd = Command::new(bin);
         cmd.args(["runs", "list", "--all", "--json"])
@@ -304,7 +382,7 @@ impl SuperorchestratorEscalator {
         }
     }
     fn send(&self, run: &DelegatedRun, event: &EscalationEvent) -> io::Result<()> {
-        let bin = process::binary(&self.path, "superorchestrator")
+        let bin = process::so_binary(&self.path)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "binary missing"))?;
         let mut cmd = Command::new(bin);
         cmd.arg("mcp")
@@ -322,6 +400,7 @@ impl SuperorchestratorEscalator {
             cmd.env("SUPERORCHESTRATOR_SOCKET", socket);
         }
         if let Some(config) = &run.config_dir {
+            cmd.env("SO_CONFIG_DIR", config);
             cmd.env("SUPERORCHESTRATOR_CONFIG_DIR", config);
         }
         process::prepare_group(&mut cmd);

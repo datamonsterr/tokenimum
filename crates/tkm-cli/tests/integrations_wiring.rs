@@ -144,6 +144,23 @@ fn init_superorchestrator_dry_run_writes_nothing_and_filters_accounts() {
     assert!(out.status.success(), "{out:?}");
     assert!(stdout(&out).contains(home.to_str().unwrap()), "{out:?}");
     assert_eq!(snapshot(f.temp.path()), before);
+    let so_config = f
+        .command(&[
+            "init",
+            "--yes",
+            "--dry-run",
+            "--only",
+            "claude",
+            "--superorchestrator",
+        ])
+        .env("SO_CONFIG_DIR", &config)
+        .output()
+        .unwrap();
+    assert!(so_config.status.success(), "{so_config:?}");
+    assert!(
+        stdout(&so_config).contains(home.to_str().unwrap()),
+        "{so_config:?}"
+    );
     let filtered = f
         .command(&[
             "init",
