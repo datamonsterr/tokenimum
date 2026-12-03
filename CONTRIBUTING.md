@@ -5,6 +5,10 @@ run `cargo build`, `cargo check`, `cargo test`, `cargo nextest`, `cargo clippy`,
 or `cargo doc` locally. Local commands include `cargo fmt`, `cargo metadata`,
 `cargo generate-lockfile`, `cargo update -p`, `cargo search`, `git`, and `gh`.
 
+Orca workspaces install declared toolchains and dependencies during setup, and use an isolated
+Cargo target directory under `~/.cache/cargo-target/wt/`. Archiving removes that target and
+workspace processes. Setup copies available untracked env files; never commit their contents.
+
 For behavior changes, commit failing tests first, then the implementation in a separate commit.
 Check current documentation before using any crate, action, CLI, or harness. Consult the
 [delivery rules and global definition of done](docs/plan/EPICS.md) for the full process.
