@@ -86,10 +86,17 @@ scripts:
     if [ -f Cargo.toml ]; then
       if [ "$wt_is_linked" -ne 1 ]; then
         echo "rust: skipped isolated target (not a linked worktree)"
+      elif [ -L .cargo ] || { [ -e .cargo ] && [ ! -d .cargo ]; }; then
+        echo "unsafe .cargo path" >&2
+        exit 1
       elif [ -e .cargo/config.toml ] || [ -L .cargo/config.toml ] || [ -e .cargo/config ] || [ -L .cargo/config ]; then
         echo "rust: kept existing Cargo config"
       else
         target_dir="$wt_git_dir/orca-cargo-target"
+        if [ -L "$target_dir" ] || { [ -e "$target_dir" ] && [ ! -d "$target_dir" ]; }; then
+          echo "unsafe Cargo target path" >&2
+          exit 1
+        fi
         mkdir -p .cargo "$target_dir"
         escaped_target_dir="$(printf '%s' "$target_dir" | sed 's/\\/\\\\/g; s/"/\\"/g')"
         cat > .cargo/config.toml <<EOF

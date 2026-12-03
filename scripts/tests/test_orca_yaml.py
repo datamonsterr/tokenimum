@@ -268,6 +268,22 @@ class OrcaYamlTests(unittest.TestCase):
         self.assertFalse((spoof_wt / '.cargo/config.toml').exists())
         self.assertFalse((fake_admin / 'orca-cargo-target').exists())
 
+        # Symlinked .cargo or symlinked admin orca-cargo-target must be refused
+        sym_cargo_wt = self.add_worktree(repo, 'sym-cargo')
+        outside_cargo = self.base / 'outside-cargo'
+        outside_cargo.mkdir()
+        (sym_cargo_wt / '.cargo').symlink_to(outside_cargo)
+        self.assertNotEqual(self.run_hook(self.setup_script, repo, sym_cargo_wt, 'sym-cargo').returncode, 0)
+        self.assertFalse((outside_cargo / 'config.toml').exists())
+
+        sym_target_wt = self.add_worktree(repo, 'sym-target')
+        sym_git_dir = Path(git(sym_target_wt, 'rev-parse', '--absolute-git-dir').stdout.strip()).resolve()
+        outside_target = self.base / 'outside-target'
+        outside_target.mkdir()
+        (sym_git_dir / 'orca-cargo-target').symlink_to(outside_target)
+        self.assertNotEqual(self.run_hook(self.setup_script, repo, sym_target_wt, 'sym-target').returncode, 0)
+        self.assertFalse((sym_target_wt / '.cargo/config.toml').exists())
+
 
 if __name__ == '__main__':
     unittest.main()
