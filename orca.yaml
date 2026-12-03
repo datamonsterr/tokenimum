@@ -5,23 +5,66 @@ scripts:
     : "${ORCA_ROOT_PATH:?ORCA_ROOT_PATH is required}"
     : "${ORCA_WORKTREE_PATH:?ORCA_WORKTREE_PATH is required}"
     : "${ORCA_WORKSPACE_NAME:?ORCA_WORKSPACE_NAME is required}"
-    cd "$ORCA_WORKTREE_PATH"
+    : "${HOME:?HOME is required}"
+
+    case "$ORCA_WORKSPACE_NAME" in
+      ''|.|..|*[!a-zA-Z0-9._-]*) echo "invalid ORCA_WORKSPACE_NAME" >&2; exit 1 ;;
+    esac
+
+    resolve_dir() { [ -d "$1" ] && (cd "$1" 2>/dev/null && pwd -P); }
+    home_path="$(resolve_dir "$HOME" || true)"
+    root_path="$(resolve_dir "$ORCA_ROOT_PATH" || true)"
+    wt_path="$(resolve_dir "$ORCA_WORKTREE_PATH" || true)"
+    case "$home_path" in ''|/) echo "unsafe HOME" >&2; exit 1 ;; esac
+    case "$root_path" in ''|/|"$home_path") echo "unsafe ORCA_ROOT_PATH" >&2; exit 1 ;; esac
+    case "$wt_path" in ''|/|"$home_path") echo "unsafe ORCA_WORKTREE_PATH" >&2; exit 1 ;; esac
+
+    wt_is_linked=0
+    wt_git_dir=""
+    if [ -f "$wt_path/.git" ] && command -v git >/dev/null 2>&1; then
+      wt_top="$(resolve_dir "$(git -C "$wt_path" rev-parse --show-toplevel 2>/dev/null || true)" || true)"
+      wt_git_dir="$(resolve_dir "$(git -C "$wt_path" rev-parse --absolute-git-dir 2>/dev/null || true)" || true)"
+      wt_common_raw="$(git -C "$wt_path" rev-parse --git-common-dir 2>/dev/null || true)"
+      wt_common_dir=""
+      [ -n "$wt_common_raw" ] && wt_common_dir="$(cd "$wt_path" && resolve_dir "$wt_common_raw" || true)"
+      root_common_raw="$(git -C "$root_path" rev-parse --git-common-dir 2>/dev/null || true)"
+      root_common_dir=""
+      [ -n "$root_common_raw" ] && root_common_dir="$(cd "$root_path" && resolve_dir "$root_common_raw" || true)"
+      if [ "$wt_top" = "$wt_path" ] && [ -n "$wt_git_dir" ] && [ -n "$wt_common_dir" ] && [ "$wt_git_dir" != "$wt_common_dir" ]; then
+        if [ -n "$root_common_dir" ] && [ "$wt_common_dir" != "$root_common_dir" ]; then
+          echo "ORCA_WORKTREE_PATH does not belong to ORCA_ROOT_PATH" >&2
+          exit 1
+        fi
+        linked_gitdir="$(head -n 1 "$wt_git_dir/gitdir" 2>/dev/null || true)"
+        linked_gitdir_dir=""
+        [ -n "$linked_gitdir" ] && linked_gitdir_dir="$(resolve_dir "$(dirname "$linked_gitdir")" || true)"
+        if [ "$wt_path" != "$root_path" ] \
+          && [ "$wt_common_dir" = "$root_common_dir" ] \
+          && [ "$(dirname "$wt_git_dir")" = "$wt_common_dir/worktrees" ] \
+          && [ -n "$linked_gitdir_dir" ] \
+          && [ "$linked_gitdir_dir/$(basename "$linked_gitdir")" = "$wt_path/.git" ]; then
+          wt_is_linked=1
+        fi
+      fi
+    fi
+
+    cd "$wt_path"
 
     # Copy missing, untracked env files from the main checkout, including ignored secrets.
-    if git -C "$ORCA_ROOT_PATH" rev-parse --show-toplevel >/dev/null 2>&1; then
+    if [ "$wt_path" != "$root_path" ] && git -C "$root_path" rev-parse --show-toplevel >/dev/null 2>&1; then
       while IFS= read -r -d '' src; do
-        f="${src#"$ORCA_ROOT_PATH"/}"
+        f="${src#"$root_path"/}"
         case "$(basename "$f")" in .env|.env.*|.dev.vars) ;; *) continue ;; esac
         case "$f" in *.example|*.example.*) continue ;; esac
-        if git -C "$ORCA_ROOT_PATH" ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then continue; fi
-        if [ ! -e "$ORCA_WORKTREE_PATH/$f" ]; then
-          mkdir -p "$ORCA_WORKTREE_PATH/$(dirname "$f")"
-          cp -p "$ORCA_ROOT_PATH/$f" "$ORCA_WORKTREE_PATH/$f"
+        if git -C "$root_path" ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then continue; fi
+        if [ ! -e "$wt_path/$f" ]; then
+          mkdir -p "$wt_path/$(dirname "$f")"
+          cp -p "$root_path/$f" "$wt_path/$f"
           echo "env: copied $f"
         fi
-      done < <(find "$ORCA_ROOT_PATH" -maxdepth 5 \( -name .git -o -name target -o -name node_modules -o -name worktrees \) -prune -o -type f \( -name '.env' -o -name '.env.*' -o -name '.dev.vars' \) -print0)
+      done < <(find "$root_path" -maxdepth 5 \( -name .git -o -name target -o -name node_modules -o -name worktrees \) -prune -o -type f \( -name '.env' -o -name '.env.*' -o -name '.dev.vars' \) -print0)
     fi
-    if [ ! -e .env ] && [ -f .env.example ]; then
+    if [ "$wt_path" != "$root_path" ] && [ ! -e .env ] && [ -f .env.example ]; then
       cp .env.example .env
       echo "env: copied .env.example to .env"
     fi
@@ -41,41 +84,90 @@ scripts:
     fi
 
     if [ -f Cargo.toml ]; then
-      case "$ORCA_WORKSPACE_NAME" in
-        ''|*[!a-zA-Z0-9._-]*) echo "invalid ORCA_WORKSPACE_NAME" >&2; exit 1 ;;
-      esac
-      mkdir -p .cargo "$HOME/.cache/cargo-target/wt/$ORCA_WORKSPACE_NAME"
-      if [ ! -e .cargo/config.toml ]; then
+      if [ "$wt_is_linked" -ne 1 ]; then
+        echo "rust: skipped isolated target (not a linked worktree)"
+      elif [ -L .cargo ] || { [ -e .cargo ] && [ ! -d .cargo ]; }; then
+        echo "unsafe .cargo path" >&2
+        exit 1
+      elif [ -e .cargo/config.toml ] || [ -L .cargo/config.toml ] || [ -e .cargo/config ] || [ -L .cargo/config ]; then
+        echo "rust: kept existing Cargo config"
+      else
+        target_dir="$wt_git_dir/orca-cargo-target"
+        if [ -L "$target_dir" ] || { [ -e "$target_dir" ] && [ ! -d "$target_dir" ]; }; then
+          echo "unsafe Cargo target path" >&2
+          exit 1
+        fi
+        mkdir -p .cargo "$target_dir"
+        escaped_target_dir="$(printf '%s' "$target_dir" | sed 's/\\/\\\\/g; s/"/\\"/g')"
         cat > .cargo/config.toml <<EOF
     [build]
-    target-dir = "$HOME/.cache/cargo-target/wt/$ORCA_WORKSPACE_NAME"
+    target-dir = "$escaped_target_dir"
     EOF
         echo "rust: configured isolated Cargo target directory"
-      else
-        echo "rust: kept existing .cargo/config.toml"
       fi
     fi
   archive: |
     set +e
-    case "${ORCA_WORKTREE_PATH:-}" in
-      ''|/) ;;
-      *)
-        path="$(cd "$ORCA_WORKTREE_PATH" 2>/dev/null && pwd -P)"
-        if [ -n "$path" ] && command -v ps >/dev/null 2>&1; then
-          for pid in $(ps -eo pid=); do
-            [ "$pid" = "$$" ] && continue
-            [ "$pid" = "$PPID" ] && continue
-            cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null)"
-            case "$cwd" in "$path"|"$path"/*) kill "$pid" 2>/dev/null || true ;; esac
-          done
+    resolve_dir() { [ -d "$1" ] && (cd "$1" 2>/dev/null && pwd -P); }
+
+    workspace_name_valid=1
+    if [ "${ORCA_WORKSPACE_NAME+set}" = set ]; then
+      case "$ORCA_WORKSPACE_NAME" in
+        ''|.|..|*[!a-zA-Z0-9._-]*) workspace_name_valid=0 ;;
+      esac
+    fi
+
+    home_path="$(resolve_dir "${HOME:-}" || true)"
+    path="$(resolve_dir "${ORCA_WORKTREE_PATH:-}" || true)"
+
+    wt_is_linked=0
+    if [ "$workspace_name_valid" -eq 1 ] \
+      && [ -n "$home_path" ] && [ "$home_path" != "/" ] \
+      && [ -n "$path" ] && [ "$path" != "/" ] && [ "$path" != "$home_path" ] \
+      && [ -f "$path/.git" ] && command -v git >/dev/null 2>&1; then
+      wt_top="$(resolve_dir "$(git -C "$path" rev-parse --show-toplevel 2>/dev/null || true)" || true)"
+      wt_git_dir="$(resolve_dir "$(git -C "$path" rev-parse --absolute-git-dir 2>/dev/null || true)" || true)"
+      wt_common_raw="$(git -C "$path" rev-parse --git-common-dir 2>/dev/null || true)"
+      wt_common_dir=""
+      [ -n "$wt_common_raw" ] && wt_common_dir="$(cd "$path" && resolve_dir "$wt_common_raw" || true)"
+      root_ok=1
+      if [ "${ORCA_ROOT_PATH+set}" = set ]; then
+        root_path="$(resolve_dir "$ORCA_ROOT_PATH" || true)"
+        root_common_raw=""
+        [ -n "$root_path" ] && root_common_raw="$(git -C "$root_path" rev-parse --git-common-dir 2>/dev/null || true)"
+        root_common_dir=""
+        [ -n "$root_common_raw" ] && root_common_dir="$(cd "$root_path" && resolve_dir "$root_common_raw" || true)"
+        if [ -z "$root_path" ] || [ "$path" = "$root_path" ] || [ -z "$root_common_dir" ] || [ "$wt_common_dir" != "$root_common_dir" ]; then
+          root_ok=0
         fi
-        case "${ORCA_WORKSPACE_NAME:-}" in
-          ''|*[!a-zA-Z0-9._-]*) ;;
-          *) rm -rf "$HOME/.cache/cargo-target/wt/$ORCA_WORKSPACE_NAME" || true ;;
-        esac
-        if [ -d "$path" ] && command -v mise >/dev/null 2>&1; then
-          (cd "$path" && mise trust --untrust --quiet) || true
-        fi
-        ;;
-    esac
+      fi
+      linked_gitdir=""
+      [ -n "$wt_git_dir" ] && linked_gitdir="$(head -n 1 "$wt_git_dir/gitdir" 2>/dev/null || true)"
+      linked_gitdir_dir=""
+      [ -n "$linked_gitdir" ] && linked_gitdir_dir="$(resolve_dir "$(dirname "$linked_gitdir")" || true)"
+      if [ "$root_ok" -eq 1 ] \
+        && [ "$wt_top" = "$path" ] \
+        && [ -n "$wt_git_dir" ] \
+        && [ -n "$wt_common_dir" ] \
+        && [ "$wt_git_dir" != "$wt_common_dir" ] \
+        && [ "$(dirname "$wt_git_dir")" = "$wt_common_dir/worktrees" ] \
+        && [ -n "$linked_gitdir_dir" ] \
+        && [ "$linked_gitdir_dir/$(basename "$linked_gitdir")" = "$path/.git" ]; then
+        wt_is_linked=1
+      fi
+    fi
+
+    if [ "$wt_is_linked" -eq 1 ]; then
+      if command -v ps >/dev/null 2>&1; then
+        for pid in $(ps -eo pid=); do
+          [ "$pid" = "$$" ] && continue
+          [ "$pid" = "$PPID" ] && continue
+          cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null)"
+          case "$cwd" in "$path"|"$path"/*) kill "$pid" 2>/dev/null || true ;; esac
+        done
+      fi
+      if [ -d "$path" ] && command -v mise >/dev/null 2>&1; then
+        (cd "$path" && mise trust --untrust --quiet) || true
+      fi
+    fi
     true
